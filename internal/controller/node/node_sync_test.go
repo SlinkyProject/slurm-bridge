@@ -690,6 +690,54 @@ var _ = Describe("syncNodeRegistration() hybrid nodes", func() {
 		Expect(err).To(MatchError(ContainSubstring("incompatible with required DRA GRES")))
 	})
 
+	It("reports an ordered profile which shares its GRES name on a hybrid node", func() {
+		registry, err := dra.NewRegistry([]dra.DeviceProfile{{
+			Name:     "gpu-a",
+			Driver:   "gpu.example.com",
+			Selector: `device.driver == "gpu.example.com"`,
+			Backend:  dra.IndexedGRESBackend{GRESName: "gpu", OrderBy: "resource.kubernetes.io/pciBusID"},
+		}})
+		Expect(err).NotTo(HaveOccurred())
+
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "hybrid-0"}}
+		resourceSlice := &resourcev1.ResourceSlice{
+			ObjectMeta: metav1.ObjectMeta{Name: "hybrid-0-gpus"},
+			Spec: resourcev1.ResourceSliceSpec{
+				Driver:   "gpu.example.com",
+				NodeName: ptr.To(node.Name),
+				Pool: resourcev1.ResourcePool{
+					Name:               node.Name,
+					Generation:         1,
+					ResourceSliceCount: 1,
+				},
+				Devices: []resourcev1.Device{{
+					Name: "gpu-0",
+					Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+						"resource.kubernetes.io/pciBusID": {StringValue: ptr.To("0000:0a:00.0")},
+					},
+				}},
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithObjects(node, resourceSlice).Build()
+		slurmClient := slurmclientfake.NewClientBuilder().
+			WithObjects(&api.V0044Node{
+				Name: ptr.To(node.Name),
+				Gres: ptr.To("gpu:gpu-a:1,gpu:gpu-b:1"),
+			}).
+			Build()
+		r := NewReconciler(kubeClient, slurmClient, schedulerName, make(chan event.GenericEvent), registry)
+
+		_, err = r.syncNodeRegistration(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: node.Name}})
+		Expect(err).To(MatchError(ContainSubstring("gpu:gpu-b:1")))
+		updatedNode := &corev1.Node{}
+		Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(node), updatedNode)).To(Succeed())
+		condition := findNodeCondition(updatedNode.Status.Conditions, wellknown.NodeConditionSlurmGRESCompatible)
+		Expect(condition).NotTo(BeNil())
+		Expect(condition.Status).To(Equal(corev1.ConditionFalse))
+		Expect(condition.Reason).To(Equal(reasonSharedSlurmGRESIndexSpace))
+		Expect(condition.Message).To(ContainSubstring("gpu-a"))
+	})
+
 	DescribeTable("removes the compatibility feature when DRA inventory cannot be verified", func(labeled, external, failUpdate bool) {
 		node := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{Name: "hybrid-0"},

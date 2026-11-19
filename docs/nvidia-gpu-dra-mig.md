@@ -69,10 +69,25 @@ namespace, with the controller Pod `slurm-controller-0`.
 - The NVIDIA device plugin (`nvidia.com/gpu`) disabled on GPU workers managed by
   the DRA driver. The two cannot manage the same GPUs.
 - For hybrid nodes, a `gres.conf` whose GPU entries match the DRA inventory; see
-  [Hybrid Nodes](config.md#hybrid-nodes). List the devices in the string order
-  of their DRA device names, which differs from numeric order on nodes with more
-  than ten GPUs: `gpu-10` and `gpu-11` come before `gpu-2`. If `AutoDetect` is
-  used, check that it produces the same order.
+  [Hybrid Nodes](config.md#hybrid-nodes). Slurm must index the GPUs in the order
+  the bridge uses, and how to achieve that depends on `AutoDetect`:
+  - With `AutoDetect=nvml`, Slurm indexes the GPUs it detects in PCI bus order,
+    while the driver names each device after its `/dev/nvidia` minor number. Set
+    the profile's `backend.orderBy` to `resource.kubernetes.io/pciBusID` so that
+    the bridge follows the same order; see
+    [Supported DRA DeviceClasses](workload.md#supported-dra-deviceclasses).
+
+  - Without `AutoDetect`, Slurm indexes the devices in the order of the `File=`
+    records, so `orderBy` is not needed. List the records explicitly in the
+    string order of the DRA device names, which differs from numeric order on
+    nodes with more than ten GPUs: `gpu-10` and `gpu-11` come before `gpu-2`.
+    For twelve GPUs:
+
+    ```text
+    Name=gpu Type=gpu.nvidia.com File=/dev/nvidia[0-1]
+    Name=gpu Type=gpu.nvidia.com File=/dev/nvidia[10-11]
+    Name=gpu Type=gpu.nvidia.com File=/dev/nvidia[2-9]
+    ```
 
 ## Install the NVIDIA DRA Driver
 
@@ -159,10 +174,12 @@ kubectl exec -n slurm slurm-controller-0 -- scontrol show node "$NODE" | \
 `Extra` holds the bridge's mapping between Slurm GRES indices and DRA devices.
 Profiles that share a GRES name, such as `gpu`, share one index space, so a
 profile's `firstIndex` is not always `0`. Within a profile, devices are indexed
-from `firstIndex` in the string order of their names. For example, on a node
-whose only `gpu` profile has twelve devices named `gpu-0` to `gpu-11`, the order
-is `gpu-0`, `gpu-1`, `gpu-10`, `gpu-11`, `gpu-2`, and so on, so `gpu-10` has
-index `2` and `gpu-2` has index `4`. Read the actual mapping from `Extra`.
+from `firstIndex` in the order of the profile's `backend.orderBy` attribute or,
+without one, in the string order of their names. For example, on a node whose
+only `gpu` profile has twelve devices named `gpu-0` to `gpu-11` and no
+`orderBy`, the order is `gpu-0`, `gpu-1`, `gpu-10`, `gpu-11`, `gpu-2`, and so
+on, so `gpu-10` has index `2` and `gpu-2` has index `4`. Read the actual mapping
+from `Extra`.
 
 ## Request Full GPUs
 

@@ -86,6 +86,29 @@ func (e *IncompatibleGRESConfigurationError) Error() string {
 	)
 }
 
+// SharedGRESIndexSpaceError reports that a device profile which orders its
+// devices by an attribute shares its GRES name with other GRES on a hybrid
+// Slurm node. Slurm assigns indexes across every type under a GRES name, and
+// the bridge cannot see how the types interleave, so it cannot map an index of
+// that name to a device.
+type SharedGRESIndexSpaceError struct {
+	nodeName string
+	gres     dra.GRES
+	orderBy  string
+	others   []string
+}
+
+func (e *SharedGRESIndexSpaceError) Error() string {
+	return fmt.Sprintf(
+		"slurm node %q has GRES %q under the name %q alongside device profile %q, which orders its devices by %q; the bridge cannot tell how Slurm interleaves the indexes of these types, so the profile must be the only GRES type under that name",
+		e.nodeName,
+		strings.Join(e.others, ","),
+		e.gres.Name,
+		e.gres.Type,
+		e.orderBy,
+	)
+}
+
 // NodeExists implements SlurmControlInterface.
 func (r *realSlurmControl) NodeExists(ctx context.Context, node *corev1.Node) (bool, error) {
 	key := slurmobject.ObjectKey(nodeutils.GetSlurmNodeName(node))
@@ -488,6 +511,15 @@ type nodeGRESConfig struct {
 	gresConf          string
 	extra             string
 	gresConfInventory []string
+	// ordered lists the GRES whose devices are ordered by an attribute.
+	ordered []orderedGRES
+}
+
+// orderedGRES is a GRES whose profile orders its devices by an attribute.
+type orderedGRES struct {
+	gres    dra.GRES
+	entry   string
+	orderBy string
 }
 
 // buildNodeGRESConfig translates DRA inventory into Slurm GRES bound to the
@@ -499,10 +531,14 @@ func buildNodeGRESConfig(draInventory []dra.GRESInventory, nodeInfo *nodeinfo.No
 		draInventory[i] = draInventory[i].WithNUMACores(numaCores)
 	}
 	var gresEntries, gresConfEntries, gresConfInventory []string
+	var ordered []orderedGRES
 	for _, inventory := range draInventory {
 		gres, gresConf, err := inventory.SlurmConfig()
 		if err != nil {
 			return nodeGRESConfig{}, err
+		}
+		if inventory.OrderBy != "" {
+			ordered = append(ordered, orderedGRES{gres: inventory.GRES, entry: gres, orderBy: inventory.OrderBy})
 		}
 		gresEntries = append(gresEntries, gres)
 		gresConfEntries = append(gresConfEntries, gresConf)
@@ -518,6 +554,7 @@ func buildNodeGRESConfig(draInventory []dra.GRESInventory, nodeInfo *nodeinfo.No
 		gres:              strings.Join(gresEntries, ","),
 		gresConf:          strings.Join(gresConfEntries, "+"),
 		gresConfInventory: gresConfInventory,
+		ordered:           ordered,
 	}
 	if len(draInventory) > 0 {
 		extra, err := dra.EncodeAppliedInventory(draInventory)
@@ -674,8 +711,9 @@ func validateHybridNodeGRES(nodeName, current string, desired nodeGRESConfig) er
 		return nil
 	}
 
+	entries := gresEntries(current)
 	currentEntries := make(map[string]struct{})
-	for _, entry := range gresEntries(current) {
+	for _, entry := range entries {
 		currentEntries[entry] = struct{}{}
 	}
 	for required := range strings.SplitSeq(desired.gres, ",") {
@@ -689,6 +727,26 @@ func validateHybridNodeGRES(nodeName, current string, desired nodeGRESConfig) er
 				current:  current,
 				required: desired.gres,
 				gresConf: gresConf,
+			}
+		}
+	}
+	// Slurm assigns indexes across every type under a GRES name, in an order
+	// the bridge cannot see. A profile ordered by an attribute maps indexes to
+	// devices only when its own devices are the whole index space of its name.
+	for _, ordered := range desired.ordered {
+		var others []string
+		for _, entry := range entries {
+			name, _, _ := strings.Cut(entry, ":")
+			if name == ordered.gres.Name && entry != ordered.entry {
+				others = append(others, entry)
+			}
+		}
+		if len(others) > 0 {
+			return &SharedGRESIndexSpaceError{
+				nodeName: nodeName,
+				gres:     ordered.gres,
+				orderBy:  ordered.orderBy,
+				others:   others,
 			}
 		}
 	}

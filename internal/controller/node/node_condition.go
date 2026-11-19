@@ -21,6 +21,7 @@ import (
 const (
 	reasonSlurmGRESCompatible        = "SlurmGRESCompatible"
 	reasonIncompatibleSlurmGRES      = "IncompatibleSlurmGRES"
+	reasonSharedSlurmGRESIndexSpace  = "SharedSlurmGRESIndexSpace"
 	reasonSlurmGRESVerificationError = "SlurmGRESVerificationError"
 )
 
@@ -78,14 +79,26 @@ func (r *NodeReconciler) clearSlurmGRESCompatibilityCondition(ctx context.Contex
 	return nil
 }
 
+// incompatibleSlurmGRESReason returns the condition reason for an error which
+// reports that the node's Slurm GRES configuration cannot represent its DRA
+// inventory, or false for any other error.
+func incompatibleSlurmGRESReason(err error) (string, bool) {
+	if _, ok := errors.AsType[*slurmcontrol.IncompatibleGRESConfigurationError](err); ok {
+		return reasonIncompatibleSlurmGRES, true
+	}
+	if _, ok := errors.AsType[*slurmcontrol.SharedGRESIndexSpaceError](err); ok {
+		return reasonSharedSlurmGRESIndexSpace, true
+	}
+	return "", false
+}
+
 func (r *NodeReconciler) recordSlurmGRESCompatibilityError(ctx context.Context, node *corev1.Node, err error) error {
-	var incompatibleGRES *slurmcontrol.IncompatibleGRESConfigurationError
-	if errors.As(err, &incompatibleGRES) {
+	if reason, ok := incompatibleSlurmGRESReason(err); ok {
 		conditionErr := r.setSlurmGRESCompatibilityCondition(
 			ctx,
 			node,
 			corev1.ConditionFalse,
-			reasonIncompatibleSlurmGRES,
+			reason,
 			err.Error(),
 		)
 		return errors.Join(err, conditionErr)
@@ -102,8 +115,7 @@ func (r *NodeReconciler) recordSlurmGRESCompatibilityError(ctx context.Context, 
 }
 
 func (r *NodeReconciler) recordIncompatibleSlurmGRESError(ctx context.Context, node *corev1.Node, err error) error {
-	var incompatibleGRES *slurmcontrol.IncompatibleGRESConfigurationError
-	if !errors.As(err, &incompatibleGRES) {
+	if _, ok := incompatibleSlurmGRESReason(err); !ok {
 		return err
 	}
 	// A labeled node that is also slurmd-registered may already carry the

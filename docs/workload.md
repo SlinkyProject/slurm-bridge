@@ -138,6 +138,34 @@ same driver must be mutually exclusive. If a device matches more than one
 profile, the node controller leaves its Slurm GRES inventory unchanged and emits
 an `OverlappingDRADeviceProfiles` Warning event on the Kubernetes Node.
 
+An indexed-GRES profile assigns Slurm GRES indexes to its devices in the string
+order of their names, so `gpu-10` precedes `gpu-2`. Set `backend.orderBy` to
+order them by a string device attribute instead, named as the ResourceSlice
+publishes it:
+
+```yaml
+backend:
+  type: indexed-gres
+  gresName: gpu
+  orderBy: resource.kubernetes.io/pciBusID
+```
+
+Values are compared as uppercased strings. Every device of the profile must
+publish the attribute, and its value must be unique on the node. Otherwise the
+node controller leaves the node's Slurm GRES inventory unchanged and reports the
+error on the node's `SlinkySlurmGRESCompatible` condition.
+
+`orderBy` is meant for hybrid nodes using `AutoDetect=nvml`, where Slurm indexes
+GPUs in PCI bus order. Without `AutoDetect`, Slurm keeps the record order of
+`gres.conf`, so explicit `File=` records listed in the string order of the
+device names set the order instead.
+
+On a hybrid node, a profile with `orderBy` must be the only GRES type under its
+`gresName`. Slurm assigns indexes across every type under a GRES name, and the
+bridge cannot see how the types interleave. If other GRES share the name, the
+node controller sets the `SlinkySlurmGRESCompatible` condition to `False` with
+the reason `SharedSlurmGRESIndexSpace`, and bridge jobs are kept off the node.
+
 The [SR-IOV example](../hack/examples/dra/sriov) shows how to add your own
 DeviceProfile, configure a matching DeviceClass, and request its devices in a
 workload. Adapt the profile and network configuration to your driver and
@@ -286,9 +314,10 @@ re-registered with the new geometry before accepting bridge jobs.
 Hybrid nodes are aligned only when the site's `gres.conf` describes the same
 topology; `slurm-bridge` does not write it, and the `SlinkySlurmGRESCompatible`
 condition checks only GRES names, types, and counts. For each GRES type, list
-devices in the string order of their DRA device names (`gpu-10` before `gpu-2`),
-give each the `Cores=` of its NUMA domain, and set slurmd's `Sockets` and
-`CoresPerSocket` to match CPU DRA. For sub-NUMA clustering, configure
+devices in the string order of their DRA device names (`gpu-10` before `gpu-2`)
+or in the order of the profile's `backend.orderBy` attribute, give each the
+`Cores=` of its NUMA domain, and set slurmd's `Sockets` and `CoresPerSocket` to
+match CPU DRA. For sub-NUMA clustering, configure
 `SlurmdParameters=numa_node_as_socket` and update the node geometry to match
 `slurmd -C --parameters=numa_node_as_socket`. Geometry mismatches prevent bridge
 jobs from using the node. Verify Linux CPU ordering against the bridge mapping
