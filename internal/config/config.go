@@ -56,6 +56,9 @@ type DeviceProfileConfig struct {
 type DeviceProfileBackendConfig struct {
 	Type     string `json:"type" yaml:"type"`
 	GRESName string `json:"gresName,omitempty" yaml:"gresName,omitempty"`
+	// OrderBy names the string device attribute which orders an indexed-gres
+	// profile's devices into Slurm GRES indexes.
+	OrderBy string `json:"orderBy,omitempty" yaml:"orderBy,omitempty"`
 }
 
 // EffectiveClientQPSBurst returns the plugin client's configured QPS/Burst,
@@ -98,6 +101,14 @@ func (c *Config) DRARegistry() (*dra.Registry, error) {
 		backend, err := dra.NewBackend(configured.Backend.Type, configured.Backend.GRESName)
 		if err != nil {
 			return nil, fmt.Errorf("device profile %q has %w", configured.Name, err)
+		}
+		if configured.Backend.OrderBy != "" {
+			indexed, ok := backend.(dra.IndexedGRESBackend)
+			if !ok {
+				return nil, fmt.Errorf("device profile %q sets orderBy, which only the indexed-gres backend supports", configured.Name)
+			}
+			indexed.OrderBy = configured.Backend.OrderBy
+			backend = indexed
 		}
 		profiles = append(profiles, dra.DeviceProfile{
 			Name:     configured.Name,

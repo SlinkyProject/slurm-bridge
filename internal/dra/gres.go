@@ -75,6 +75,9 @@ func (p DeviceProfile) GRES() (GRES, error) {
 type GRESInventory struct {
 	GRES    GRES
 	Devices []DeviceIdentity
+	// OrderBy is the device attribute which orders Devices, or "" when they
+	// are ordered by name; see IndexedGRESBackend.
+	OrderBy string
 
 	NUMANodes map[DeviceIdentity][]int
 	// Cores holds the Slurm cores local to each device; see WithNUMACores.
@@ -134,6 +137,7 @@ func (n NodeInventory) GRES() ([]GRESInventory, error) {
 		inventory = append(inventory, GRESInventory{
 			GRES:      gres,
 			Devices:   slices.Clone(profileInventory.Devices),
+			OrderBy:   profile.OrderBy(),
 			NUMANodes: maps.Clone(profileInventory.NUMANodes),
 		})
 	}

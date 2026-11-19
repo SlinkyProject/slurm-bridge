@@ -210,7 +210,10 @@ sharedConfig:
   # `name` becomes the Slurm GRES type and must remain stable while allocations
   # using the profile exist. `driver` must be a Kubernetes DRA driver name and
   # `backend.type` must be `core-bitmap` or `indexed-gres`; indexed GRES names
-  # must be DNS-1123 labels of at most 60 characters. Leave this `null` to use
+  # must be DNS-1123 labels of at most 60 characters. An indexed GRES profile
+  # orders its devices into Slurm GRES indexes by name; set `backend.orderBy` to
+  # a string device attribute, such as `resource.kubernetes.io/pciBusID`, to
+  # order by that attribute instead. Leave this `null` to use
   # the built-in profiles shown below, or set it to `[]` to disable all
   # DeviceProfiles explicitly.
   deviceProfiles: null

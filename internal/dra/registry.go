@@ -85,7 +85,7 @@ func NewRegistry(profiles []DeviceProfile) (*Registry, error) {
 		if profile.Backend == nil {
 			return nil, fmt.Errorf("device profile %q has no backend", profile.Name)
 		}
-		switch profile.Backend.(type) {
+		switch backend := profile.Backend.(type) {
 		case CoreBitmapBackend:
 			if coreBitmapProfile != "" {
 				return nil, fmt.Errorf("device profiles %q and %q both use the core-bitmap backend", coreBitmapProfile, profile.Name)
@@ -94,6 +94,9 @@ func NewRegistry(profiles []DeviceProfile) (*Registry, error) {
 		case IndexedGRESBackend:
 			if _, err := profile.GRES(); err != nil {
 				return nil, err
+			}
+			if problems := validateOrderByAttribute(backend.OrderBy); len(problems) > 0 {
+				return nil, fmt.Errorf("device profile %q has invalid orderBy attribute %q: %s", profile.Name, backend.OrderBy, strings.Join(problems, "; "))
 			}
 			registry.byIndexedGRESType[profile.Name] = profile
 		default:
@@ -110,6 +113,27 @@ func NewRegistry(profiles []DeviceProfile) (*Registry, error) {
 		})
 	}
 	return registry, nil
+}
+
+// validateOrderByAttribute checks that name is empty or a ResourceSlice device
+// attribute name: an identifier, optionally qualified as "domain/identifier".
+func validateOrderByAttribute(name string) []string {
+	if name == "" {
+		return nil
+	}
+	var problems []string
+	id := name
+	if domain, qualified, ok := strings.Cut(name, "/"); ok {
+		id = qualified
+		if len(domain) > resourcev1.DeviceMaxDomainLength {
+			problems = append(problems, fmt.Sprintf("domain exceeds the maximum length of %d characters", resourcev1.DeviceMaxDomainLength))
+		}
+		problems = append(problems, validation.IsDNS1123Subdomain(domain)...)
+	}
+	if len(id) > resourcev1.DeviceMaxIDLength {
+		problems = append(problems, fmt.Sprintf("identifier exceeds the maximum length of %d characters", resourcev1.DeviceMaxIDLength))
+	}
+	return append(problems, validation.IsCIdentifier(id)...)
 }
 
 // DefaultRegistry returns a registry containing the profiles enabled by default.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -100,6 +101,8 @@ func BuildNodeInventory(ctx context.Context, registry *Registry, node *corev1.No
 	profilesByName := make(map[string]DeviceProfile)
 	devicesByProfile := make(map[string][]DeviceIdentity)
 	numaNodes := make(map[DeviceIdentity][]int)
+	orderKeys := make(map[DeviceIdentity]string)
+	orderKeyOwners := make(map[string]map[string]DeviceIdentity)
 	seen := make(map[DeviceIdentity]struct{})
 	for _, poolSnapshot := range poolSnapshots {
 		for _, resourceSlice := range poolSnapshot.Slices {
@@ -120,6 +123,22 @@ func BuildNodeInventory(ctx context.Context, registry *Registry, node *corev1.No
 				if nodes := deviceNUMANodes(device); len(nodes) > 0 {
 					numaNodes[identity] = nodes
 				}
+				if orderBy := profile.OrderBy(); orderBy != "" {
+					key, err := deviceOrderKey(profile, identity, device)
+					if err != nil {
+						return NodeInventory{}, err
+					}
+					owners := orderKeyOwners[profile.Name]
+					if owners == nil {
+						owners = make(map[string]DeviceIdentity)
+						orderKeyOwners[profile.Name] = owners
+					}
+					if other, ok := owners[key]; ok {
+						return NodeInventory{}, fmt.Errorf("DRA devices %q and %q share the %q value %q, so device profile %q cannot order them", other.String(), identity.String(), orderBy, key, profile.Name)
+					}
+					owners[key] = identity
+					orderKeys[identity] = key
+				}
 				profilesByName[profile.Name] = profile
 				devicesByProfile[profile.Name] = append(devicesByProfile[profile.Name], identity)
 			}
@@ -128,7 +147,7 @@ func BuildNodeInventory(ctx context.Context, registry *Registry, node *corev1.No
 
 	return NodeInventory{
 		NodeName: node.Name,
-		Profiles: sortedProfileInventories(profilesByName, devicesByProfile, numaNodes),
+		Profiles: sortedProfileInventories(profilesByName, devicesByProfile, numaNodes, orderKeys),
 	}, nil
 }
 
@@ -271,6 +290,20 @@ func matchDeviceProfile(
 	return matchedProfile, matched, nil
 }
 
+// deviceOrderKey returns the device's value of the profile's OrderBy attribute,
+// uppercased so that the ordering ignores case.
+func deviceOrderKey(profile DeviceProfile, identity DeviceIdentity, device *resourcev1.Device) (string, error) {
+	orderBy := profile.OrderBy()
+	attribute, ok := device.Attributes[resourcev1.QualifiedName(orderBy)]
+	if !ok {
+		return "", fmt.Errorf("DRA device %q has no attribute %q, which device profile %q orders by", identity.String(), orderBy, profile.Name)
+	}
+	if attribute.StringValue == nil {
+		return "", fmt.Errorf("DRA device %q attribute %q must be a string for device profile %q to order by it", identity.String(), orderBy, profile.Name)
+	}
+	return strings.ToUpper(*attribute.StringValue), nil
+}
+
 // deviceNUMANodes returns the standard numaNode attribute as a sorted set; the
 // list form has set semantics, so its order is not a preference.
 func deviceNUMANodes(device *resourcev1.Device) []int {
@@ -295,7 +328,7 @@ func deviceNUMANodes(device *resourcev1.Device) []int {
 	return nodes
 }
 
-func sortedProfileInventories(profilesByName map[string]DeviceProfile, devicesByProfile map[string][]DeviceIdentity, numaNodes map[DeviceIdentity][]int) []ProfileInventory {
+func sortedProfileInventories(profilesByName map[string]DeviceProfile, devicesByProfile map[string][]DeviceIdentity, numaNodes map[DeviceIdentity][]int, orderKeys map[DeviceIdentity]string) []ProfileInventory {
 	profileNames := make([]string, 0, len(devicesByProfile))
 	for name := range devicesByProfile {
 		profileNames = append(profileNames, name)
@@ -305,18 +338,23 @@ func sortedProfileInventories(profilesByName map[string]DeviceProfile, devicesBy
 	var inventories []ProfileInventory
 	for _, name := range profileNames {
 		devices := devicesByProfile[name]
+		orderBy := profilesByName[name].OrderBy()
 		slices.SortFunc(devices, func(a, b DeviceIdentity) int {
+			// The profile's OrderBy attribute is unique per device, so it alone
+			// decides the order.
+			if orderBy != "" {
+				return cmp.Compare(orderKeys[a], orderKeys[b])
+			}
 			if n := cmp.Compare(a.Driver.String(), b.Driver.String()); n != 0 {
 				return n
 			}
 			if n := cmp.Compare(a.Pool.String(), b.Pool.String()); n != 0 {
 				return n
 			}
-			// TODO: External nodes take GRES indexes from this order, but hybrid
-			// nodes take them from the site's gres.conf: its record order or
-			// AutoDetect's ordering. String order puts gpu-10 before gpu-2, so
-			// verify hybrid ordering on >10 GPUs before choosing natural sort vs.
-			// an ordering by pciBusID.
+			// External nodes take GRES indexes from this order. Hybrid nodes take
+			// them from the site's gres.conf or AutoDetect, which do not follow
+			// string order past ten devices: gpu-10 sorts before gpu-2 here.
+			// Such profiles need the OrderBy attribute.
 			return cmp.Compare(a.Device.String(), b.Device.String())
 		})
 		inventory := ProfileInventory{
