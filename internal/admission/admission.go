@@ -157,9 +157,6 @@ func (r *PodAdmission) ValidateCreate(ctx context.Context, pod *corev1.Pod) (adm
 	if err := validateAnnotationConflicts(pod, requests); err != nil {
 		return nil, err
 	}
-	if err := validateSegmentAnnotation(pod); err != nil {
-		return nil, err
-	}
 	if err := validateTimeLimitAnnotation(pod); err != nil {
 		return nil, err
 	}
@@ -367,29 +364,6 @@ func (r *PodAdmission) validateDRAResources(pod *corev1.Pod, requests []dra.Reso
 		if request.Profile.UsesCoreBitmap() && standalone && exclusive {
 			return fmt.Errorf("DeviceClass %q: %w", request.DeviceClassName, dra.ErrExclusiveCPUAllocation)
 		}
-	}
-	return nil
-}
-
-func validateSegmentAnnotation(pod *corev1.Pod) error {
-	value, ok := pod.Annotations[wellknown.AnnotationSegment]
-	if !ok {
-		return nil
-	}
-	size, err := slurmjobir.ParseSegmentSize(value)
-	if err != nil {
-		return err
-	}
-	minNodes, ok := pod.Annotations[wellknown.AnnotationMinNodes]
-	if !ok || *size == 0 {
-		return nil
-	}
-	nodes, err := slurmjobir.ConvStrTo32(minNodes)
-	if err != nil {
-		return fmt.Errorf("annotation %q: %w", wellknown.AnnotationMinNodes, err)
-	}
-	if *nodes > *size && *nodes%*size != 0 {
-		return fmt.Errorf("node count %d must be divisible by segment size %d", *nodes, *size)
 	}
 	return nil
 }
