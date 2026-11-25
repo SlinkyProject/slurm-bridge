@@ -4,6 +4,7 @@
 package registration
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -11,14 +12,39 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 
 	api "github.com/SlinkyProject/slurm-client/api/v0044"
+	slurmclient "github.com/SlinkyProject/slurm-client/pkg/client"
+	slurmfake "github.com/SlinkyProject/slurm-client/pkg/client/fake"
+	"github.com/SlinkyProject/slurm-client/pkg/object"
 
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/controllercheck"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/externaljobinfo"
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjob"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjobir"
 )
+
+type noDuplicateListClient struct{ slurmclient.Client }
+
+func (*noDuplicateListClient) List(context.Context, object.ObjectList, ...slurmclient.ListOption) error {
+	return errors.New("duplicate cleanup must not list all jobs")
+}
+
+type scopedConflictInformer struct{ slurmclient.InformerCache }
+
+func (i scopedConflictInformer) ByIndexes(ctx context.Context, queries map[string][]string, out object.ObjectList) error {
+	if err := i.InformerCache.ByIndexes(ctx, queries, out); err != nil {
+		return err
+	}
+	for _, obj := range out.GetItems() {
+		if ptr.Deref(obj.(*api.V0044JobInfo).JobId, 0) == 999 {
+			return errors.New("copied an unrelated allocation")
+		}
+	}
+	return nil
+}
 
 func TestDuplicateCleanupWithEmptyPodGroup(t *testing.T) {
 	for _, failCancellation := range []bool{false, true} {
@@ -50,6 +76,7 @@ func TestDuplicateCleanupWithEmptyPodGroup(t *testing.T) {
 			if err := w.advanceCache(ctx); err != nil {
 				t.Fatal(err)
 			}
+			w.reconciler.slurmClient = &noDuplicateListClient{w.reconciler.slurmClient}
 			if failCancellation {
 				w.faults.Arm("slurm.cancel", "before-commit")
 			}
@@ -118,6 +145,31 @@ func TestGroupAllocations(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("allocation groups=%v, want %v", got, tc.want)
+			}
+			objects := []object.RuntimeObject{}
+			for i := range tc.jobs {
+				objects = append(objects, &tc.jobs[i])
+			}
+			unrelated := job(999, 0, "unrelated", "elsewhere/other/uid")
+			objects = append(objects, &unrelated)
+			c := slurmfake.NewFakeClient(objects...)
+			informer := c.GetInformer(api.ObjectTypeV0044JobInfo)
+			if _, err := slurmjob.NewPodIndex(c, informer); err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range tc.want {
+				candidates, err := slurmjob.IndexedAllocationConflicts(t.Context(), scopedConflictInformer{informer}, sets.New(key))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids := []int32{}
+				for id := range groupAllocations(candidates)[key] {
+					ids = append(ids, id)
+				}
+				slices.Sort(ids)
+				if !slices.Equal(ids, want) {
+					t.Fatalf("indexed conflict %s = %v, want %v", key, ids, want)
+				}
 			}
 		})
 	}

@@ -86,8 +86,7 @@ func groupAllocations(jobs []api.V0044JobInfo) map[string]map[int32][]api.V0044J
 	return groups
 }
 
-// Conflict discovery uses the allocation indexes. Only the exceptional recovery
-// path lists the cached jobs to associate modern and pre-upgrade ownership.
+// Conflict discovery and recovery both use allocation ownership indexes.
 func (r *Reconciler) cleanDuplicates(ctx context.Context, identity slurmjob.AllocationIdentity, pods []corev1.Pod) error {
 	keys := sets.New(identity.Key)
 	if identity.Index == slurmjob.PodJobIndex {
@@ -100,13 +99,13 @@ func (r *Reconciler) cleanDuplicates(ctx context.Context, identity slurmjob.Allo
 }
 
 func (r *Reconciler) cleanDuplicateAllocations(ctx context.Context, keys sets.Set[string]) error {
-	jobs := &api.V0044JobInfoObjectList{}
-	if err := r.slurmClient.List(ctx, jobs); err != nil {
+	jobs, err := slurmjob.IndexedAllocationConflicts(ctx, r.informer, keys)
+	if err != nil {
 		return err
 	}
 	var errs []error
 	canceled := make(map[int32]bool)
-	for key, allocations := range groupAllocations(jobs.Items) {
+	for key, allocations := range groupAllocations(jobs) {
 		if !keys.Has(key) || len(allocations) < 2 {
 			continue
 		}
