@@ -55,10 +55,14 @@ func (r *SlurmJobRunnable) Start(ctx context.Context) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	// Prime a cold informer on the first sweep. Later sweeps use its periodic snapshots.
+	synced, err := r.informer.HasSynced()
+	opts := &slurmclient.ListOptions{RefreshCache: !synced || err != nil}
 	for {
-		if err := r.Sync(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		if err := r.Sync(ctx, opts); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Error(err, "SlurmNode runnable encountered an error")
 		}
+		opts.RefreshCache = false
 		select {
 		case <-ctx.Done():
 			return nil

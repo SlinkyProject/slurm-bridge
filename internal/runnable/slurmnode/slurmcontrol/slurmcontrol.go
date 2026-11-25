@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	slurmapi "github.com/SlinkyProject/slurm-client/api/v0044"
 	"github.com/SlinkyProject/slurm-client/pkg/client"
@@ -19,10 +20,8 @@ import (
 )
 
 type SlurmControlInterface interface {
-	// RefreshNodeCache forces the Node cache to be refreshed
-	RefreshNodeCache(ctx context.Context) error
 	// ListNodeNames returns all Slurm nodes, and the external ones that slurm-bridge registered
-	ListNodeNames(ctx context.Context) (all, bridge []string, err error)
+	ListNodeNames(ctx context.Context, opts ...client.ListOption) (all, bridge []string, err error)
 	// RemoveNode drains a Slurm node, then deletes it
 	RemoveNode(ctx context.Context, name string) error
 }
@@ -32,52 +31,51 @@ type realSlurmControl struct {
 	client.Client
 }
 
-// RefreshNodeCache implements SlurmControlInterface.
-func (r *realSlurmControl) RefreshNodeCache(ctx context.Context) error {
-	nodeList := &slurmapi.V0044NodeObjectList{}
-	opts := &client.ListOptions{
-		RefreshCache: true,
-	}
-	if err := r.List(ctx, nodeList, opts); err != nil {
-		return err
-	}
-	return nil
-}
-
 // ListNodeNames implements SlurmControlInterface.
-func (r *realSlurmControl) ListNodeNames(ctx context.Context) (all, bridge []string, err error) {
+func (r *realSlurmControl) ListNodeNames(ctx context.Context, opts ...client.ListOption) (all, bridge []string, err error) {
 	list := &slurmapi.V0044NodeObjectList{}
-	if err := r.List(ctx, list); err != nil {
+	if err := r.List(ctx, list, opts...); err != nil {
 		return nil, nil, err
 	}
 	all = make([]string, len(list.Items))
-	for i, node := range list.Items {
+	for i := range list.Items {
+		node := &list.Items[i]
 		all[i] = ptr.Deref(node.Name, "")
-		external := slurmutils.GetStateAsSet(node.State).Has(slurmapi.V0044NodeStateEXTERNAL)
-		if external && ptr.Deref(node.Comment, "") == wellknown.SlurmNodeComment {
+		if bridgeOwned(node) {
 			bridge = append(bridge, all[i])
 		}
 	}
 	return all, bridge, nil
 }
 
+func bridgeOwned(node *slurmapi.V0044Node) bool {
+	return ptr.Deref(node.Comment, "") == wellknown.SlurmNodeComment &&
+		slurmutils.GetStateAsSet(node.State).Has(slurmapi.V0044NodeStateEXTERNAL)
+}
+
 func (r *realSlurmControl) RemoveNode(ctx context.Context, name string) error {
 	node := &slurmapi.V0044Node{}
-	if err := r.Get(ctx, slurmobject.ObjectKey(name), node); err != nil {
+	if err := r.Get(ctx, slurmobject.ObjectKey(name), node, &client.GetOptions{SkipCache: true}); err != nil {
 		if errors.Is(err, slurmerrors.ErrNotFound) {
 			return nil
 		}
 		return err
 	}
+	// Ownership may have changed since the sweep listed this node.
+	if !bridgeOwned(node) {
+		return nil
+	}
+	log.FromContext(ctx).Info("Removing Slurm node whose Kubernetes node was deleted", "slurmNode", name)
 	// Drain first so Slurm stops allocating the node even if the delete fails while a job holds it.
 	if !slurmutils.GetStateAsSet(node.State).Has(slurmapi.V0044NodeStateDRAIN) {
 		req := slurmapi.V0044UpdateNodeMsg{
 			State:  ptr.To([]slurmapi.V0044UpdateNodeMsgState{slurmapi.V0044UpdateNodeMsgStateDRAIN}),
 			Reason: ptr.To("slurm-bridge: Kubernetes node was deleted"),
 		}
-		// Each read-back waits for a full node cache refresh; the next Sync refreshes it anyway.
-		if err := r.Update(ctx, node, req, &client.UpdateOptions{SkipReadAfterUpdate: true}); err != nil &&
-			!errors.Is(err, slurmerrors.ErrNotFound) {
+		if err := r.Update(ctx, node, req, &client.UpdateOptions{SkipReadAfterUpdate: true}); err != nil {
+			if errors.Is(err, slurmerrors.ErrNotFound) {
+				return nil
+			}
 			return err
 		}
 	}

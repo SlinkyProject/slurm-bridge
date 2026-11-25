@@ -13,18 +13,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	slurmclient "github.com/SlinkyProject/slurm-client/pkg/client"
 
 	nodeutils "github.com/SlinkyProject/slurm-bridge/internal/controller/node/utils"
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
 
-func (r *SlurmJobRunnable) Sync(ctx context.Context) error {
-	if err := r.slurmControl.RefreshNodeCache(ctx); err != nil {
-		return err
-	}
-
-	slurmNodeNames, bridgeNodeNames, err := r.slurmControl.ListNodeNames(ctx)
+func (r *SlurmJobRunnable) Sync(ctx context.Context, opts ...slurmclient.ListOption) error {
+	slurmNodeNames, bridgeNodeNames, err := r.slurmControl.ListNodeNames(ctx, opts...)
 	if err != nil {
 		return err
 	}
@@ -58,8 +55,6 @@ func (r *SlurmJobRunnable) Sync(ctx context.Context) error {
 // removeDeletedNodes removes external Slurm nodes that slurm-bridge registered for Kubernetes
 // nodes that no longer exist. Otherwise Slurm keeps them idle and allocates jobs to them.
 func (r *SlurmJobRunnable) removeDeletedNodes(ctx context.Context, bridgeNodeNames []string, kubeNodeNameMap map[string]string) error {
-	logger := log.FromContext(ctx)
-
 	var errs []error
 	for _, name := range bridgeNodeNames {
 		if _, ok := kubeNodeNameMap[name]; ok {
@@ -73,7 +68,6 @@ func (r *SlurmJobRunnable) removeDeletedNodes(ctx context.Context, bridgeNodeNam
 		if exists {
 			continue
 		}
-		logger.Info("Removing Slurm node whose Kubernetes node was deleted", "slurmNode", name)
 		if err := r.slurmControl.RemoveNode(ctx, name); err != nil {
 			errs = append(errs, err)
 		}
