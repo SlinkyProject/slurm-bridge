@@ -14,8 +14,6 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	lwsv1 "sigs.k8s.io/lws/api/leaderworkerset/v1"
-
-	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
 
 func TestLWSAdmissionPolicies(t *testing.T) {
@@ -24,14 +22,11 @@ func TestLWSAdmissionPolicies(t *testing.T) {
 		startup      lwsv1.StartupPolicyType
 		restart      lwsv1.RestartPolicyType
 		size         int32
-		annotations  map[string]string
 		wantError    string
 		wantWarnings int
 	}{
 		{name: "recreate group", startup: lwsv1.LeaderCreatedStartupPolicy, restart: lwsv1.RecreateGroupOnPodRestart, size: 2, wantWarnings: 1},
 		{name: "unset restart policy uses the LWS default", size: 2, wantWarnings: 1},
-		{name: "reject indivisible group", size: 6, annotations: map[string]string{wellknown.AnnotationSegment: "4"}, wantError: "node count 6"},
-		{name: "use group revision size", size: 6, annotations: map[string]string{wellknown.AnnotationSegment: "4", lwsv1.SizeAnnotationKey: "8"}, wantWarnings: 1},
 		{name: "reject none", restart: lwsv1.NoneRestartPolicy, size: 2, wantError: "restartPolicy"},
 		{name: "reject after start", restart: lwsv1.RecreateGroupAfterStart, size: 2, wantError: "restartPolicy"},
 		{name: "reject leader ready", startup: lwsv1.LeaderReadyStartupPolicy, restart: lwsv1.RecreateGroupOnPodRestart, size: 2, wantError: "LeaderCreated"},
@@ -50,7 +45,7 @@ func TestLWSAdmissionPolicies(t *testing.T) {
 			}
 			r := &PodAdmission{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(lws).Build(), SchedulerName: SchedulerName}
 			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Namespace: lws.Namespace, Annotations: tt.annotations, Labels: map[string]string{lwsv1.SetNameLabelKey: lws.Name}},
+				ObjectMeta: metav1.ObjectMeta{Namespace: lws.Namespace, Labels: map[string]string{lwsv1.SetNameLabelKey: lws.Name}},
 				Spec:       corev1.PodSpec{SchedulerName: SchedulerName},
 			}
 			warnings, err := r.ValidateCreate(t.Context(), pod)

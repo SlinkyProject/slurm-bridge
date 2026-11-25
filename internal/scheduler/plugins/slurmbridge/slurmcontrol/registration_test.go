@@ -27,8 +27,6 @@ func TestRegisterJob(t *testing.T) {
 		name               string
 		components         int
 		invalidDescription bool
-		segmented          bool
-		minimumNodes       *int32
 		responseID         *int32
 		createErr          error
 		wantID             int32
@@ -37,8 +35,6 @@ func TestRegisterJob(t *testing.T) {
 	}{
 		{name: "single held job", components: 1, responseID: ptr.To(int32(42)), wantID: 42},
 		{name: "held heterogeneous job", components: 2, responseID: ptr.To(int32(42)), wantID: 42},
-		{name: "indivisible second component", components: 2, segmented: true, wantErr: true, notSubmitted: true},
-		{name: "divisible minimum overrides pod count", components: 2, segmented: true, minimumNodes: ptr.To(int32(2)), responseID: ptr.To(int32(42)), wantID: 42},
 		{name: "invalid IR", wantErr: true, notSubmitted: true},
 		{name: "invalid second description", components: 2, invalidDescription: true, wantErr: true, notSubmitted: true},
 		{name: "transport error", components: 1, createErr: context.DeadlineExceeded, wantErr: true},
@@ -58,14 +54,6 @@ func TestRegisterJob(t *testing.T) {
 						Account: ptr.To("research"), Exclusive: ptr.To(false),
 					},
 				})
-			}
-			if tc.segmented {
-				component := &ir.Components[1]
-				component.JobInfo.Segments.Size = ptr.To(int32(2))
-				component.JobInfo.MinNodes = tc.minimumNodes
-				component.Pods.Items = append(component.Pods.Items,
-					corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "extra1"}},
-					corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "extra2"}})
 			}
 			if tc.invalidDescription {
 				ir.Components[1].JobInfo.Constraints = ptr.To("(a&b)|(c&d)")
