@@ -4,6 +4,7 @@
 package slurmjobir
 
 import (
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -41,23 +42,26 @@ func Test_parseUserAnnotations(t *testing.T) {
 			args: args{
 				component: &SlurmJobComponent{},
 				anno: map[string]string{
-					wellknown.AnnotationAccount:     "slurm",
-					wellknown.AnnotationConstraints: "foo",
-					wellknown.AnnotationCpuPerTask:  "200m",
-					wellknown.AnnotationGres:        "gres/gpu=2",
-					wellknown.AnnotationGroupId:     "1000",
-					wellknown.AnnotationJobName:     "jobname",
-					wellknown.AnnotationLicenses:    "mathlib",
-					wellknown.AnnotationMaxNodes:    "4",
-					wellknown.AnnotationMemPerNode:  "1Gi",
-					wellknown.AnnotationMinNodes:    "2",
-					wellknown.AnnotationPartition:   "slurm-bridge",
-					wellknown.AnnotationPriority:    "100",
-					wellknown.AnnotationQOS:         "high",
-					wellknown.AnnotationReservation: "training",
-					wellknown.AnnotationTimeLimit:   "30",
-					wellknown.AnnotationUserId:      "1000",
-					wellknown.AnnotationWckey:       "key",
+					wellknown.AnnotationAccount:             "slurm",
+					wellknown.AnnotationConstraints:         "foo",
+					wellknown.AnnotationCpuPerTask:          "200m",
+					wellknown.AnnotationGres:                "gres/gpu=2",
+					wellknown.AnnotationGroupId:             "1000",
+					wellknown.AnnotationJobName:             "jobname",
+					wellknown.AnnotationLicenses:            "mathlib",
+					wellknown.AnnotationMaxNodes:            "4",
+					wellknown.AnnotationMemPerNode:          "1Gi",
+					wellknown.AnnotationMinNodes:            "2",
+					wellknown.AnnotationPartition:           "slurm-bridge",
+					wellknown.AnnotationPriority:            "100",
+					wellknown.AnnotationQOS:                 "high",
+					wellknown.AnnotationReservation:         "training",
+					wellknown.AnnotationSegment:             "4",
+					wellknown.AnnotationSpreadSegments:      "true",
+					wellknown.AnnotationConsolidateSegments: "false",
+					wellknown.AnnotationTimeLimit:           "30",
+					wellknown.AnnotationUserId:              "1000",
+					wellknown.AnnotationWckey:               "key",
 				},
 			},
 			wantErr: false,
@@ -77,6 +81,7 @@ func Test_parseUserAnnotations(t *testing.T) {
 					Priority:    ptr.To(int32(100)),
 					QOS:         ptr.To("high"),
 					Reservation: ptr.To("training"),
+					Segments:    SegmentOptions{Size: ptr.To(int32(4)), Spread: true},
 					TimeLimit:   ptr.To(int32(30)),
 					UserId:      ptr.To("1000"),
 					Wckey:       ptr.To("key"),
@@ -276,5 +281,41 @@ func TestPodAnnotationPrecedence(t *testing.T) {
 				t.Fatalf("Pod overrides or nonconflicting defaults lost: %+v", info)
 			}
 		})
+	}
+}
+
+func TestSegmentAnnotations(t *testing.T) {
+	for _, value := range []string{"", "-1", "1.5", "65534", "65535", "65536"} {
+		_, err := ParseSegmentAnnotations(map[string]string{wellknown.AnnotationSegment: value})
+		if err == nil || !strings.Contains(err.Error(), wellknown.AnnotationSegment) {
+			t.Errorf("segment %q: expected annotation error, got %v", value, err)
+		}
+	}
+	for _, key := range []string{wellknown.AnnotationSpreadSegments, wellknown.AnnotationConsolidateSegments} {
+		_, err := ParseSegmentAnnotations(map[string]string{key: "yes"})
+		if err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s: expected annotation error, got %v", key, err)
+		}
+	}
+	for value, want := range map[string]int32{"0": 0, "65533": 65533} {
+		got, err := ParseSegmentAnnotations(map[string]string{
+			wellknown.AnnotationSegment: value, wellknown.AnnotationConsolidateSegments: "true",
+		})
+		if err != nil || !ptr.Equal(got.Size, &want) || !got.Consolidate || got.Spread {
+			t.Errorf("segment %q: got %+v, error %v", value, got, err)
+		}
+	}
+}
+
+func TestSegmentNodeCount(t *testing.T) {
+	for _, tc := range []struct {
+		size    int32
+		nodes   int
+		invalid bool
+	}{{0, 6, false}, {4, 2, false}, {4, 4, false}, {4, 8, false}, {4, 6, true}} {
+		segments := SegmentOptions{Size: &tc.size}
+		if err := segments.ValidateNodeCount(tc.nodes); (err != nil) != tc.invalid {
+			t.Errorf("segment %d with %d nodes: error = %v", tc.size, tc.nodes, err)
+		}
 	}
 }

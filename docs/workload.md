@@ -407,6 +407,7 @@ templates as appropriate.
 | Identity and accounting | `account`, `group-id`, `user-id`, `wckey`                                             |
 | Scheduling policy       | `constraints`, `exclusive`, `licenses`, `partition`, `priority`, `qos`, `reservation` |
 | Resources               | `cpu-per-task`, `gres`, `max-nodes`, `mem-per-node`, `min-nodes`                      |
+| Topology                | `segment`, `spread-segments`, `consolidate-segments`                                  |
 | Naming and duration     | `job-name`, `timelimit`                                                               |
 
 Prefix every suffix with `slurmjob.slinky.slurm.net/`; for example,
@@ -435,10 +436,25 @@ with an additional feature: a bare count such as `rack1*2`, and an OR outside
 parentheses mixed with parentheses or brackets such as `(a&b)|(c&d)`. Rewrite
 these with a single level of grouping, for example `[a&b|c&d]`.
 
-The `user-id`, `group-id`, `account`, and `exclusive` annotations apply only at
-submission. Changing them does not modify an existing Slurm job; submit a new
-workload to use different values. Bridge preserves the submitted ownership and
-isolation when updating the job through its privileged Slurm identity.
+For example, set `slurmjob.slinky.slurm.net/segment: "4"` on the Pod template of
+an eight-node component to request two four-node segments. This maps to Slurm's
+`--segment` option and requires a partition whose topology supports segments.
+When the node count exceeds the segment size, the node count must be a multiple
+of that size. For a node range, Slurm checks the minimum. Pod admission checks
+an explicit `min-nodes` or the known size of an implicit LeaderWorkerSet gang.
+Bridge checks each component's node request before submitting the allocation.
+Omit the annotation to use Slurm's default or set it to `"0"` to request no
+segmentation. Bridge accepts sizes from 0 to 65533.
+
+With `topology/block`, `spread-segments: "true"` keeps different segments out of
+the same base block. `consolidate-segments: "true"` keeps all segments in one
+higher-level block. Each flag accepts `"true"` or `"false"` and defaults to
+false. See the [Slurm topology guide](https://slurm.schedmd.com/topology.html).
+
+The three segment annotations and the `user-id`, `group-id`, `account`, and
+`exclusive` annotations apply at submission. Submit a new workload to change
+these settings. Bridge preserves the submitted ownership and isolation when
+updating the job through its privileged Slurm identity.
 
 Other annotations can update a Slurm job while it is pending. Slurm validates
 each change, but a failed update can still have partially applied changes.

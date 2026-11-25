@@ -5,6 +5,7 @@ package slurmjobir
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 
@@ -66,6 +67,12 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 	if slurmJobComponent == nil || anno == nil {
 		return nil
 	}
+
+	segments, err := ParseSegmentAnnotations(anno)
+	if err != nil {
+		return err
+	}
+	slurmJobComponent.JobInfo.Segments = segments
 
 	for key, value := range anno {
 		switch key {
@@ -137,4 +144,54 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 		}
 	}
 	return nil
+}
+
+// SegmentOptions controls topology placement for one Slurm job component.
+type SegmentOptions struct {
+	Size        *int32
+	Spread      bool
+	Consolidate bool
+}
+
+// ValidateNodeCount applies Slurm's --segment divisibility rule to an exact node count.
+func (s SegmentOptions) ValidateNodeCount(nodes int) error {
+	if s.Size == nil {
+		return nil
+	}
+	size := int(*s.Size)
+	if size > 0 && nodes > size && nodes%size != 0 {
+		return fmt.Errorf("annotation %q: node count %d must be divisible by segment size %d", wellknown.AnnotationSegment, nodes, size)
+	}
+	return nil
+}
+
+// ParseSegmentAnnotations is shared by Pod admission and job translation.
+func ParseSegmentAnnotations(annotations map[string]string) (SegmentOptions, error) {
+	var options SegmentOptions
+	if value, ok := annotations[wellknown.AnnotationSegment]; ok {
+		// Slurm reserves the highest uint16 values for NO_VAL16 and INFINITE16.
+		const maxSegmentSize = 65533
+		size, err := ConvStrTo32(value)
+		if err != nil || *size < 0 || *size > maxSegmentSize {
+			return options, fmt.Errorf("annotation %q: expected an integer from 0 to %d, got %q", wellknown.AnnotationSegment, maxSegmentSize, value)
+		}
+		options.Size = size
+	}
+	var err error
+	if options.Spread, err = segmentFlag(annotations, wellknown.AnnotationSpreadSegments); err != nil {
+		return options, err
+	}
+	options.Consolidate, err = segmentFlag(annotations, wellknown.AnnotationConsolidateSegments)
+	return options, err
+}
+
+func segmentFlag(annotations map[string]string, key string) (bool, error) {
+	value, ok := annotations[key]
+	if !ok || value == "false" {
+		return false, nil
+	}
+	if value == "true" {
+		return true, nil
+	}
+	return false, fmt.Errorf("annotation %q: expected true or false, got %q", key, value)
 }

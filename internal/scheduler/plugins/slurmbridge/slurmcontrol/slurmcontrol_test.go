@@ -1262,3 +1262,42 @@ func TestDRAExtraUsesLiveReadAndPropagatesMiss(t *testing.T) {
 		t.Fatalf("unexpected retries/live fallback: %d", calls)
 	}
 }
+
+func TestSegmentSubmission(t *testing.T) {
+	control := &realSlurmControl{}
+	external := api.V0044JobDescMsgFlagsEXTERNALJOB
+	for _, tc := range []struct {
+		name     string
+		segments slurmjobir.SegmentOptions
+		flags    []api.V0044JobDescMsgFlags
+	}{
+		{"omitted", slurmjobir.SegmentOptions{}, []api.V0044JobDescMsgFlags{external}},
+		{"zero", slurmjobir.SegmentOptions{Size: ptr.To(int32(0))}, []api.V0044JobDescMsgFlags{external}},
+		{"spread", slurmjobir.SegmentOptions{Spread: true}, []api.V0044JobDescMsgFlags{external, api.V0044JobDescMsgFlagsSPREADSEGMENTS}},
+		{"consolidate", slurmjobir.SegmentOptions{Consolidate: true}, []api.V0044JobDescMsgFlags{external, api.V0044JobDescMsgFlagsCONSOLIDATESEGMENTS}},
+		{"both", slurmjobir.SegmentOptions{Size: ptr.To(int32(4)), Spread: true, Consolidate: true}, []api.V0044JobDescMsgFlags{external, api.V0044JobDescMsgFlagsSPREADSEGMENTS, api.V0044JobDescMsgFlagsCONSOLIDATESEGMENTS}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := v1.PartialObjectMetadata{}
+			component := slurmjobir.SlurmJobComponent{JobInfo: slurmjobir.SlurmJobIRJobInfo{Segments: tc.segments}}
+			desc, err := control.buildJobSubmission(root, component)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ptr.Deref(desc.Flags, nil), tc.flags) {
+				t.Errorf("submission flags = %v, want %v", desc.Flags, tc.flags)
+			}
+			var wantSize *api.V0044Uint16NoValStruct
+			if tc.segments.Size != nil {
+				wantSize = &api.V0044Uint16NoValStruct{Set: ptr.To(true), Number: tc.segments.Size}
+			}
+			if !reflect.DeepEqual(desc.SegmentSize, wantSize) {
+				t.Errorf("submission segment_size = %v, want %v", desc.SegmentSize, wantSize)
+			}
+			update, err := control.buildJobUpdate(root, component)
+			if err != nil || update.SegmentSize != nil || update.Flags != nil {
+				t.Errorf("pending update segment_size=%v flags=%v, error %v", update.SegmentSize, update.Flags, err)
+			}
+		})
+	}
+}

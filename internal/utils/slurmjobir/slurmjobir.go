@@ -84,6 +84,7 @@ type SlurmJobIRJobInfo struct {
 	Priority     *int32
 	QOS          *string
 	Reservation  *string
+	Segments     SegmentOptions
 	TasksPerNode *int32
 	TimeLimit    *int32
 	UserId       *string
