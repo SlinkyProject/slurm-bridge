@@ -127,9 +127,11 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 		case wellknown.AnnotationReservation:
 			slurmJobComponent.JobInfo.Reservation = &value
 		case wellknown.AnnotationSegment:
-			size, err := ParseSegmentSize(value)
-			if err != nil {
-				return err
+			// Slurm reserves the two largest uint16 values for NO_VAL16 and INFINITE16.
+			const maxSegmentSize = 65533
+			size, err := ConvStrTo32(value)
+			if err != nil || *size < 0 || *size > maxSegmentSize {
+				return fmt.Errorf("annotation %q: expected an integer from 0 to %d, got %q", key, maxSegmentSize, value)
 			}
 			slurmJobComponent.JobInfo.SegmentSize = size
 		case wellknown.AnnotationSpreadSegments, wellknown.AnnotationConsolidateSegments:
@@ -155,14 +157,4 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 		}
 	}
 	return nil
-}
-
-func ParseSegmentSize(value string) (*int32, error) {
-	// Slurm reserves the two largest uint16 values for NO_VAL16 and INFINITE16.
-	const maxSegmentSize = 65533
-	size, err := ConvStrTo32(value)
-	if err != nil || *size < 0 || *size > maxSegmentSize {
-		return nil, fmt.Errorf("annotation %q: expected an integer from 0 to %d, got %q", wellknown.AnnotationSegment, maxSegmentSize, value)
-	}
-	return size, nil
 }
