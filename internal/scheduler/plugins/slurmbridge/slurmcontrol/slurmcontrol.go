@@ -333,9 +333,7 @@ func (r *realSlurmControl) buildJobSubmission(root metav1.PartialObjectMetadata,
 	desc.McsLabel = ptr.To(r.mcsLabel)
 	desc.CurrentWorkingDirectory = ptr.To("/tmp")
 	segments := component.JobInfo.Segments
-	// For a simple node range Slurm validates --segment against the minimum.
-	// Bridge sends the component's Pod count in nodes and can override its
-	// lower bound with minimum_nodes.
+	// Slurm checks segment divisibility against the minimum of a node range.
 	nodes := len(component.Pods.Items)
 	if desc.MinimumNodes != nil {
 		nodes = int(*desc.MinimumNodes)

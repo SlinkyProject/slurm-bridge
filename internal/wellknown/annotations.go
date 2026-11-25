@@ -74,7 +74,7 @@ const (
 	// AnnotationReservation sets the reservation
 	// for the Slurm external job.
 	AnnotationReservation = SlurmJobPrefix + "reservation"
-	// Segment options control placement of nodes within a Slurm job allocation.
+
 	AnnotationSegment             = SlurmJobPrefix + "segment"
 	AnnotationSpreadSegments      = SlurmJobPrefix + "spread-segments"
 	AnnotationConsolidateSegments = SlurmJobPrefix + "consolidate-segments"

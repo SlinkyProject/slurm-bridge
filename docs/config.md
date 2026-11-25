@@ -186,21 +186,6 @@ using multiple topologies, Slurm partitions can select a specific topology with
 the partition `Topology` setting; otherwise Slurm uses the `cluster_default`
 topology.
 
-For the four-node block topology above, a four-node workload can request two
-segments and place them on separate base blocks. Set these annotations on the
-Pod template of the workload using the block partition:
-
-```yaml
-metadata:
-  annotations:
-    slurmjob.slinky.slurm.net/segment: "2"
-    slurmjob.slinky.slurm.net/spread-segments: "true"
-```
-
-Add `slurmjob.slinky.slurm.net/consolidate-segments: "true"` to keep the
-segments in one higher-level block. See the
-[workload annotation reference](workload.md#supported-slurm-job-annotations).
-
 ### Hybrid Workload Isolation
 
 Bridge jobs receive exclusive whole-node Slurm allocations by default. Workloads

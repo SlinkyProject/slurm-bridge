@@ -146,14 +146,12 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 	return nil
 }
 
-// SegmentOptions controls topology placement for one Slurm job component.
 type SegmentOptions struct {
 	Size        *int32
 	Spread      bool
 	Consolidate bool
 }
 
-// ValidateNodeCount applies Slurm's --segment divisibility rule to an exact node count.
 func (s SegmentOptions) ValidateNodeCount(nodes int) error {
 	if s.Size == nil {
 		return nil
@@ -165,7 +163,6 @@ func (s SegmentOptions) ValidateNodeCount(nodes int) error {
 	return nil
 }
 
-// ParseSegmentAnnotations is shared by Pod admission and job translation.
 func ParseSegmentAnnotations(annotations map[string]string) (SegmentOptions, error) {
 	var options SegmentOptions
 	if value, ok := annotations[wellknown.AnnotationSegment]; ok {

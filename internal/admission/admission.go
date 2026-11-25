@@ -161,7 +161,6 @@ func (r *PodAdmission) ValidateCreate(ctx context.Context, pod *corev1.Pod) (adm
 	if err != nil {
 		return nil, err
 	}
-	// An explicit minimum overrides the component's derived Slurm node request.
 	if value, ok := pod.Annotations[wellknown.AnnotationMinNodes]; ok && segments.Size != nil {
 		nodes, err := slurmjobir.ConvStrTo32(value)
 		if err != nil {
