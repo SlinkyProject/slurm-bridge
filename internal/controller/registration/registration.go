@@ -97,6 +97,9 @@ func (r *Reconciler) publishRegistered(ctx context.Context, key Request, pods []
 		if job.Finished {
 			continue
 		}
+		if job.ConstraintWarning != "" {
+			r.recordEvent(key, job.JobId, corev1.EventTypeWarning, "SlurmBadConstraints", job.ConstraintWarning)
+		}
 		var members []corev1.Pod
 		for _, pod := range pods {
 			if membership.Contains(&pod, job.JobId) {

@@ -14,13 +14,14 @@ import (
 )
 
 type ExternalJob struct {
-	JobId        int32
-	HetJobId     int32
-	HetJobOffset int32
-	Nodes        string
-	Pending      bool
-	Held         bool
-	Finished     bool
+	JobId             int32
+	HetJobId          int32
+	HetJobOffset      int32
+	Nodes             string
+	Pending           bool
+	Held              bool
+	Finished          bool
+	ConstraintWarning string
 }
 
 func (j ExternalJob) AllocationID() int32 {
@@ -40,6 +41,20 @@ func FromJobInfo(job *api.V0044JobInfo) (ExternalJob, error) {
 		Nodes:    ptr.Deref(job.Nodes, ""),
 		Pending:  slurmutils.GetStateAsSet(job.JobState).Has(api.V0044JobInfoJobStatePENDING),
 		Finished: isFinishedJob(job),
+	}
+
+	if extJob.Pending && ptr.Deref(job.StateReason, "") == "BadConstraints" {
+		message := fmt.Sprintf("Slurm job %d is pending: BadConstraints", extJob.JobId)
+		if description := ptr.Deref(job.StateDescription, ""); description != "" {
+			message += ": " + description
+		}
+		if job.NodeCount != nil && ptr.Deref(job.NodeCount.Set, false) && job.NodeCount.Number != nil {
+			message += fmt.Sprintf(", nodes=%d", *job.NodeCount.Number)
+		}
+		if size := ptr.Deref(job.SegmentSize, 0); size > 0 {
+			message += fmt.Sprintf(", segment=%d", size)
+		}
+		extJob.ConstraintWarning = message
 	}
 
 	if job.Priority != nil {
