@@ -53,7 +53,7 @@ func (t *translator) PreFilterLWS(pod *corev1.Pod, slurmJobIR *SlurmJobIR) *fwk.
 		return fwk.NewStatus(fwk.UnschedulableAndUnresolvable, err.Error())
 	}
 
-	size, err := LWSGroupSize(pod, &lws)
+	size, err := lwsGroupSize(pod, &lws)
 	if err != nil {
 		return fwk.NewStatus(fwk.Error, err.Error())
 	}
@@ -78,7 +78,7 @@ func (t *translator) fromLws(pod *corev1.Pod, rootPOM *metav1.PartialObjectMetad
 		return nil, err
 	}
 
-	size, err := LWSGroupSize(pod, &lws)
+	size, err := lwsGroupSize(pod, &lws)
 	if err != nil {
 		return nil, err
 	}
@@ -115,8 +115,8 @@ func (t *translator) fromLws(pod *corev1.Pod, rootPOM *metav1.PartialObjectMetad
 	return slurmJobIR, nil
 }
 
-// LWSGroupSize preserves each replica's size while different revisions coexist.
-func LWSGroupSize(pod *corev1.Pod, lws *lwsv1.LeaderWorkerSet) (int32, error) {
+// lwsGroupSize preserves each replica's size while different revisions coexist.
+func lwsGroupSize(pod *corev1.Pod, lws *lwsv1.LeaderWorkerSet) (int32, error) {
 	if value, ok := pod.Annotations[lwsv1.SizeAnnotationKey]; ok {
 		size, err := strconv.ParseInt(value, 10, 32)
 		if err != nil || size < 1 {

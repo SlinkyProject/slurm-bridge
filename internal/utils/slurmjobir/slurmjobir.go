@@ -84,11 +84,14 @@ type SlurmJobIRJobInfo struct {
 	Priority     *int32
 	QOS          *string
 	Reservation  *string
-	Segments     SegmentOptions
 	TasksPerNode *int32
 	TimeLimit    *int32
 	UserId       *string
 	Wckey        *string
+
+	SegmentSize         *int32
+	SpreadSegments      bool
+	ConsolidateSegments bool
 }
 
 // Slurm Job Intermediate Representation (IR)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -68,12 +69,6 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 		return nil
 	}
 
-	segments, err := ParseSegmentAnnotations(anno)
-	if err != nil {
-		return err
-	}
-	slurmJobComponent.JobInfo.Segments = segments
-
 	for key, value := range anno {
 		switch key {
 		case wellknown.AnnotationAccount:
@@ -131,6 +126,22 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 			slurmJobComponent.JobInfo.QOS = &value
 		case wellknown.AnnotationReservation:
 			slurmJobComponent.JobInfo.Reservation = &value
+		case wellknown.AnnotationSegment:
+			size, err := ParseSegmentSize(value)
+			if err != nil {
+				return err
+			}
+			slurmJobComponent.JobInfo.SegmentSize = size
+		case wellknown.AnnotationSpreadSegments, wellknown.AnnotationConsolidateSegments:
+			enabled, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("annotation %q: %w", key, err)
+			}
+			if key == wellknown.AnnotationSpreadSegments {
+				slurmJobComponent.JobInfo.SpreadSegments = enabled
+			} else {
+				slurmJobComponent.JobInfo.ConsolidateSegments = enabled
+			}
 		case wellknown.AnnotationTimeLimit:
 			minutes, err := timelimit.Parse(value)
 			if err != nil {
@@ -146,49 +157,12 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 	return nil
 }
 
-type SegmentOptions struct {
-	Size        *int32
-	Spread      bool
-	Consolidate bool
-}
-
-func (s SegmentOptions) ValidateNodeCount(nodes int) error {
-	if s.Size == nil {
-		return nil
+func ParseSegmentSize(value string) (*int32, error) {
+	// Slurm reserves the two largest uint16 values for NO_VAL16 and INFINITE16.
+	const maxSegmentSize = 65533
+	size, err := ConvStrTo32(value)
+	if err != nil || *size < 0 || *size > maxSegmentSize {
+		return nil, fmt.Errorf("annotation %q: expected an integer from 0 to %d, got %q", wellknown.AnnotationSegment, maxSegmentSize, value)
 	}
-	size := int(*s.Size)
-	if size > 0 && nodes > size && nodes%size != 0 {
-		return fmt.Errorf("annotation %q: node count %d must be divisible by segment size %d", wellknown.AnnotationSegment, nodes, size)
-	}
-	return nil
-}
-
-func ParseSegmentAnnotations(annotations map[string]string) (SegmentOptions, error) {
-	var options SegmentOptions
-	if value, ok := annotations[wellknown.AnnotationSegment]; ok {
-		// Slurm reserves the highest uint16 values for NO_VAL16 and INFINITE16.
-		const maxSegmentSize = 65533
-		size, err := ConvStrTo32(value)
-		if err != nil || *size < 0 || *size > maxSegmentSize {
-			return options, fmt.Errorf("annotation %q: expected an integer from 0 to %d, got %q", wellknown.AnnotationSegment, maxSegmentSize, value)
-		}
-		options.Size = size
-	}
-	var err error
-	if options.Spread, err = segmentFlag(annotations, wellknown.AnnotationSpreadSegments); err != nil {
-		return options, err
-	}
-	options.Consolidate, err = segmentFlag(annotations, wellknown.AnnotationConsolidateSegments)
-	return options, err
-}
-
-func segmentFlag(annotations map[string]string, key string) (bool, error) {
-	value, ok := annotations[key]
-	if !ok || value == "false" {
-		return false, nil
-	}
-	if value == "true" {
-		return true, nil
-	}
-	return false, fmt.Errorf("annotation %q: expected true or false, got %q", key, value)
+	return size, nil
 }

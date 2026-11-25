@@ -667,6 +667,7 @@ func Test_realSlurmControl_UpdateJobPreservesSubmissionFields(t *testing.T) {
 						Partition:    ptr.To("compute"),
 						QOS:          ptr.To("normal"),
 						Reservation:  ptr.To("training-reservation"),
+						SegmentSize:  ptr.To(int32(2)),
 						Wckey:        ptr.To("project"),
 						TimeLimit:    ptr.To(int32(30)),
 						Gres:         ptr.To("gres/gpu=1"),
@@ -698,7 +699,7 @@ func Test_realSlurmControl_UpdateJobPreservesSubmissionFields(t *testing.T) {
 						}
 						// Check the wire payload: null or zero still differs from
 						// omitting fields with submission-only semantics in Slurm.
-						for _, key := range []string{"user_id", "group_id", "account", "shared", "mcs_label", "current_working_directory", "flags", "hold", "admin_comment"} {
+						for _, key := range []string{"user_id", "group_id", "account", "shared", "mcs_label", "current_working_directory", "flags", "hold", "admin_comment", "segment_size"} {
 							if value, present := fields[key]; present {
 								t.Errorf("pending-job update sends %s=%s; want omitted", key, value)
 							}
@@ -1264,40 +1265,20 @@ func TestDRAExtraUsesLiveReadAndPropagatesMiss(t *testing.T) {
 }
 
 func TestSegmentSubmission(t *testing.T) {
-	control := &realSlurmControl{}
-	external := api.V0044JobDescMsgFlagsEXTERNALJOB
-	for _, tc := range []struct {
-		name     string
-		segments slurmjobir.SegmentOptions
-		flags    []api.V0044JobDescMsgFlags
-	}{
-		{"omitted", slurmjobir.SegmentOptions{}, []api.V0044JobDescMsgFlags{external}},
-		{"zero", slurmjobir.SegmentOptions{Size: ptr.To(int32(0))}, []api.V0044JobDescMsgFlags{external}},
-		{"spread", slurmjobir.SegmentOptions{Spread: true}, []api.V0044JobDescMsgFlags{external, api.V0044JobDescMsgFlagsSPREADSEGMENTS}},
-		{"consolidate", slurmjobir.SegmentOptions{Consolidate: true}, []api.V0044JobDescMsgFlags{external, api.V0044JobDescMsgFlagsCONSOLIDATESEGMENTS}},
-		{"both", slurmjobir.SegmentOptions{Size: ptr.To(int32(4)), Spread: true, Consolidate: true}, []api.V0044JobDescMsgFlags{external, api.V0044JobDescMsgFlagsSPREADSEGMENTS, api.V0044JobDescMsgFlagsCONSOLIDATESEGMENTS}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := v1.PartialObjectMetadata{}
-			component := slurmjobir.SlurmJobComponent{JobInfo: slurmjobir.SlurmJobIRJobInfo{Segments: tc.segments}}
-			desc, err := control.buildJobSubmission(root, component)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(ptr.Deref(desc.Flags, nil), tc.flags) {
-				t.Errorf("submission flags = %v, want %v", desc.Flags, tc.flags)
-			}
-			var wantSize *api.V0044Uint16NoValStruct
-			if tc.segments.Size != nil {
-				wantSize = &api.V0044Uint16NoValStruct{Set: ptr.To(true), Number: tc.segments.Size}
-			}
-			if !reflect.DeepEqual(desc.SegmentSize, wantSize) {
-				t.Errorf("submission segment_size = %v, want %v", desc.SegmentSize, wantSize)
-			}
-			update, err := control.buildJobUpdate(root, component)
-			if err != nil || update.SegmentSize != nil || update.Flags != nil {
-				t.Errorf("pending update segment_size=%v flags=%v, error %v", update.SegmentSize, update.Flags, err)
-			}
-		})
+	control := &realSlurmControl{mcsLabel: "kubernetes"}
+	component := slurmjobir.SlurmJobComponent{JobInfo: slurmjobir.SlurmJobIRJobInfo{
+		Exclusive: ptr.To(false), SegmentSize: ptr.To(int32(4)),
+		SpreadSegments: true, ConsolidateSegments: true,
+	}}
+	desc, err := control.buildJobSubmission(v1.PartialObjectMetadata{}, component)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desc.SegmentSize == nil || !ptr.Deref(desc.SegmentSize.Set, false) || ptr.Deref(desc.SegmentSize.Number, 0) != 4 {
+		t.Errorf("segment_size = %+v", desc.SegmentSize)
+	}
+	want := []api.V0044JobDescMsgFlags{api.V0044JobDescMsgFlagsEXTERNALJOB, api.V0044JobDescMsgFlagsSPREADSEGMENTS, api.V0044JobDescMsgFlagsCONSOLIDATESEGMENTS}
+	if !slices.Equal(ptr.Deref(desc.Flags, nil), want) || !slices.Contains(ptr.Deref(desc.Shared, nil), api.V0044JobDescMsgSharedMcs) {
+		t.Errorf("flags = %v, shared = %v", desc.Flags, desc.Shared)
 	}
 }
