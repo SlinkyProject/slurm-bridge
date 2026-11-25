@@ -45,18 +45,14 @@ func RegisteredJobFromInfo(raw *api.V0044JobInfo) (RegisteredJob, error) {
 // Always include legacy PodGroup candidates, even when the group index matches:
 // otherwise an allocation in the newer format could hide an older duplicate.
 func IndexedAllocation(ctx context.Context, informer slurmclient.InformerCache, identity AllocationIdentity) ([]RegisteredJob, error) {
-	// Read the legacy index first: an older bridge may still add group
-	// metadata during an update while this lookup is in progress.
-	var legacyJobs []api.V0044JobInfo
-	for _, key := range identity.legacyPodKeys {
-		legacy := &api.V0044JobInfoObjectList{}
-		if err := informer.ByIndex(ctx, LegacyPodJobIndex, key, legacy); err != nil {
-			return nil, err
-		}
-		legacyJobs = append(legacyJobs, legacy.Items...)
-	}
 	cached := &api.V0044JobInfoObjectList{}
-	if err := informer.ByIndex(ctx, identity.Index, identity.Key, cached); err != nil {
+	// Read legacy and current ownership together so a format transition
+	// cannot hide an allocation between the two queries.
+	queries := map[string][]string{identity.Index: {identity.Key}}
+	if len(identity.legacyPodKeys) != 0 {
+		queries[LegacyPodJobIndex] = append(queries[LegacyPodJobIndex], identity.legacyPodKeys...)
+	}
+	if err := informer.ByIndexes(ctx, queries, cached); err != nil {
 		return nil, err
 	}
 	if pod := externaljobinfo.ParsePodKey(identity.Key); identity.Index == PodJobIndex && len(cached.Items) == 0 && pod.UID != "" {
@@ -64,7 +60,6 @@ func IndexedAllocation(ctx context.Context, informer slurmclient.InformerCache, 
 			return nil, err
 		}
 	}
-	cached.Items = append(cached.Items, legacyJobs...)
 	var jobs []RegisteredJob
 	seen := make(map[int32]bool)
 	var leader int32
