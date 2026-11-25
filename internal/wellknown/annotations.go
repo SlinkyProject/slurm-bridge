@@ -74,6 +74,10 @@ const (
 	// AnnotationReservation sets the reservation
 	// for the Slurm external job.
 	AnnotationReservation = SlurmJobPrefix + "reservation"
+	// Segment options control placement of nodes within a Slurm job allocation.
+	AnnotationSegment             = SlurmJobPrefix + "segment"
+	AnnotationSpreadSegments      = SlurmJobPrefix + "spread-segments"
+	AnnotationConsolidateSegments = SlurmJobPrefix + "consolidate-segments"
 	// AnnotationTimeLimit sets the Time Limit for the Slurm external job.
 	// The value is a duration ("90s", "2h", "1d"), a Slurm --time value
 	// ("1-12:00:00") or a bare integer, which means minutes.

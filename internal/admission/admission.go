@@ -157,13 +157,27 @@ func (r *PodAdmission) ValidateCreate(ctx context.Context, pod *corev1.Pod) (adm
 	if err := validateAnnotationConflicts(pod, requests); err != nil {
 		return nil, err
 	}
+	segments, err := slurmjobir.ParseSegmentAnnotations(pod.Annotations)
+	if err != nil {
+		return nil, err
+	}
+	// An explicit minimum overrides the component's derived Slurm node request.
+	if value, ok := pod.Annotations[wellknown.AnnotationMinNodes]; ok && segments.Size != nil {
+		nodes, err := slurmjobir.ConvStrTo32(value)
+		if err != nil {
+			return nil, fmt.Errorf("annotation %q: %w", wellknown.AnnotationMinNodes, err)
+		}
+		if err := segments.ValidateNodeCount(int(*nodes)); err != nil {
+			return nil, err
+		}
+	}
 	if err := validateTimeLimitAnnotation(pod); err != nil {
 		return nil, err
 	}
 	if err := validateConstraintsAnnotation(pod); err != nil {
 		return nil, err
 	}
-	warnings, err := r.validateSupportedWorkloads(ctx, pod)
+	warnings, err := r.validateSupportedWorkloads(ctx, pod, segments)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +217,7 @@ func (r *PodAdmission) ValidateUpdate(ctx context.Context, oldPod *corev1.Pod, n
 	return validateDeprecatedWorkloads(oldPod, newPod, nil)
 }
 
-func (r *PodAdmission) validateSupportedWorkloads(ctx context.Context, pod *corev1.Pod) (admission.Warnings, error) {
+func (r *PodAdmission) validateSupportedWorkloads(ctx context.Context, pod *corev1.Pod, segments slurmjobir.SegmentOptions) (admission.Warnings, error) {
 	var warnings admission.Warnings
 	lwsName := pod.Labels[lwsv1.SetNameLabelKey]
 	if lwsName != "" {
@@ -214,6 +228,17 @@ func (r *PodAdmission) validateSupportedWorkloads(ctx context.Context, pod *core
 		}
 		if err := r.Get(ctx, lwsKey, lws); err != nil {
 			return warnings, fmt.Errorf("error getting leaderworkerset: %w", err)
+		}
+		// Native and coscheduling PodGroups can choose a different component size.
+		_, hasMinNodes := pod.Annotations[wellknown.AnnotationMinNodes]
+		if segments.Size != nil && !hasMinNodes && pod.Spec.SchedulingGroup == nil && pod.Labels[sched.PodGroupLabel] == "" {
+			size, err := slurmjobir.LWSGroupSize(pod, lws)
+			if err != nil {
+				return nil, err
+			}
+			if err := segments.ValidateNodeCount(int(size)); err != nil {
+				return nil, err
+			}
 		}
 		if err := slurmjobir.ValidateLWSPolicies(lws); err != nil {
 			return nil, err

@@ -751,6 +751,48 @@ func TestPodAdmission_ValidateCreate(t *testing.T) {
 			wantErrContains: wellknown.AnnotationTimeLimit,
 		},
 		{
+			name: "PodWithInvalidSegmentSize",
+			fields: fields{
+				ManagedNamespaces: []string{namespace},
+			},
+			args: args{
+				ctx: context.TODO(),
+				pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace: namespace,
+						Annotations: map[string]string{
+							wellknown.AnnotationSegment: "65534",
+						},
+					},
+				},
+			},
+			want:            nil,
+			wantErr:         true,
+			wantErrContains: wellknown.AnnotationSegment,
+		},
+		{
+			name: "PodWithIndivisibleSegmentCount",
+			fields: fields{
+				ManagedNamespaces: []string{namespace},
+			},
+			args: args{
+				ctx: context.TODO(),
+				pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace: namespace,
+						Annotations: map[string]string{
+							wellknown.AnnotationSegment:  "4",
+							wellknown.AnnotationMinNodes: "6",
+							wellknown.AnnotationMaxNodes: "6",
+						},
+					},
+				},
+			},
+			want:            nil,
+			wantErr:         true,
+			wantErrContains: "node count 6",
+		},
+		{
 			name: "PodWithResourceClaim",
 			fields: fields{
 				ManagedNamespaces: []string{namespace},

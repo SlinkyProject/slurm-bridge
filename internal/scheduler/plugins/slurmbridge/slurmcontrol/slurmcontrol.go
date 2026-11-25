@@ -332,7 +332,28 @@ func (r *realSlurmControl) buildJobSubmission(root metav1.PartialObjectMetadata,
 	desc.Shared = sharedFromExclusiveAnnotation(&component)
 	desc.McsLabel = ptr.To(r.mcsLabel)
 	desc.CurrentWorkingDirectory = ptr.To("/tmp")
-	desc.Flags = &[]api.V0044JobDescMsgFlags{api.V0044JobDescMsgFlagsEXTERNALJOB}
+	segments := component.JobInfo.Segments
+	// For a simple node range Slurm validates --segment against the minimum.
+	// Bridge sends the component's Pod count in nodes and can override its
+	// lower bound with minimum_nodes.
+	nodes := len(component.Pods.Items)
+	if desc.MinimumNodes != nil {
+		nodes = int(*desc.MinimumNodes)
+	}
+	if err := segments.ValidateNodeCount(nodes); err != nil {
+		return api.V0044JobDescMsg{}, err
+	}
+	if segments.Size != nil {
+		desc.SegmentSize = &api.V0044Uint16NoValStruct{Set: ptr.To(true), Number: segments.Size}
+	}
+	flags := []api.V0044JobDescMsgFlags{api.V0044JobDescMsgFlagsEXTERNALJOB}
+	if segments.Spread {
+		flags = append(flags, api.V0044JobDescMsgFlagsSPREADSEGMENTS)
+	}
+	if segments.Consolidate {
+		flags = append(flags, api.V0044JobDescMsgFlagsCONSOLIDATESEGMENTS)
+	}
+	desc.Flags = &flags
 	// Register every component held. ReleaseJob applies priority separately
 	// after all components' eligibility updates succeed.
 	desc.Hold = ptr.To(true)
