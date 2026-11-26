@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 
-	"k8s.io/utils/ptr"
-
 	api "github.com/SlinkyProject/slurm-client/api/v0044"
 	slurmclient "github.com/SlinkyProject/slurm-client/pkg/client"
 
@@ -21,8 +19,8 @@ var ErrAllocationMissing = errors.New("waiting for Slurm registration")
 
 type RegisteredJob struct {
 	ExternalJob
-	info      externaljobinfo.ExternalJobInfo
-	hetJobIDs string
+	info   externaljobinfo.ExternalJobInfo
+	Record *api.V0044JobInfo
 }
 
 // Ownership returns the Kubernetes identities recorded by the allocation.
@@ -38,7 +36,7 @@ func RegisteredJobFromInfo(raw *api.V0044JobInfo) (RegisteredJob, error) {
 	if err := externaljobinfo.ParseIntoExternalJobInfo(raw.AdminComment, &info); err != nil {
 		return RegisteredJob{}, err
 	}
-	return RegisteredJob{ExternalJob: job, info: info, hetJobIDs: ptr.Deref(raw.HetJobIdSet, "")}, nil
+	return RegisteredJob{ExternalJob: job, info: info, Record: raw}, nil
 }
 
 // IndexedAllocation reads the allocation from the informer, without a live list.
@@ -69,8 +67,9 @@ func IndexedAllocation(ctx context.Context, informer slurmclient.InformerCache, 
 	seen := make(map[int32]bool)
 	var leader int32
 	var conflict bool
-	for _, candidate := range cached.Items {
-		job, err := FromJobInfo(&candidate)
+	for i := range cached.Items {
+		candidate := &cached.Items[i]
+		job, err := FromJobInfo(candidate)
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +88,7 @@ func IndexedAllocation(ctx context.Context, informer slurmclient.InformerCache, 
 			}
 			leader = base
 		}
-		jobs = append(jobs, RegisteredJob{ExternalJob: job, info: info, hetJobIDs: ptr.Deref(candidate.HetJobIdSet, "")})
+		jobs = append(jobs, RegisteredJob{ExternalJob: job, info: info, Record: candidate})
 	}
 	if conflict {
 		return jobs, fmt.Errorf("%w for %s", ErrAmbiguousAllocation, identity.Key)
