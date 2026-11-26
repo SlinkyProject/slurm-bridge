@@ -81,10 +81,10 @@ func SelectAllocation(ir *slurmjobir.SlurmJobIR, jobs []RegisteredJob) (Allocati
 		byGroup[key] = job
 	}
 	for _, job := range jobs {
-		if job.hetJobIDs == "" {
+		if job.Record == nil || job.Record.HetJobIdSet == nil || *job.Record.HetJobIdSet == "" {
 			continue
 		}
-		expected, err := hostlist.Expand("[" + strings.Trim(job.hetJobIDs, "[]") + "]")
+		expected, err := hostlist.Expand("[" + strings.Trim(*job.Record.HetJobIdSet, "[]") + "]")
 		if err != nil {
 			return Allocation{}, err
 		}
