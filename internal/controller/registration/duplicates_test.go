@@ -39,7 +39,11 @@ func (i scopedConflictInformer) ByIndexes(ctx context.Context, queries map[strin
 		return err
 	}
 	for _, obj := range out.GetItems() {
-		if ptr.Deref(obj.(*api.V0044JobInfo).JobId, 0) == 999 {
+		job := obj.(*api.V0044JobInfo)
+		if slices.Contains(ptr.Deref(job.JobState, nil), api.V0044JobInfoJobStateCOMPLETED) {
+			return errors.New("copied a completed allocation")
+		}
+		if ptr.Deref(job.JobId, 0) == 999 {
 			return errors.New("copied an unrelated allocation")
 		}
 	}

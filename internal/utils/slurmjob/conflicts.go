@@ -20,8 +20,12 @@ const allocationConflictIndex = "bridge.allocation-conflict"
 // Include name-only aliases for legacy ownership discovery. These are candidate
 // matches, not proof that an allocation owns a current Pod or group.
 func allocationConflictKeys(obj object.Object) []string {
+	job := obj.(*api.V0044JobInfo)
+	if isFinishedJob(job) {
+		return nil
+	}
 	info := externaljobinfo.ExternalJobInfo{}
-	if externaljobinfo.ParseIntoExternalJobInfo(obj.(*api.V0044JobInfo).AdminComment, &info) != nil {
+	if externaljobinfo.ParseIntoExternalJobInfo(job.AdminComment, &info) != nil {
 		return nil
 	}
 	keys := sets.New[string]()
@@ -34,37 +38,30 @@ func allocationConflictKeys(obj object.Object) []string {
 		pod := externaljobinfo.ParsePodKey(key)
 		keys.Insert("pod/"+key, "pod/"+pod.Namespace+"/"+pod.Name)
 	}
-	return sets.List(keys)
+	return keys.UnsortedList()
 }
 
-// IndexedAllocationConflicts finds allocations connected to the requested
-// ownership keys. Follow related ownership so an ambiguous legacy allocation
-// cannot appear to belong to only one of several modern groups. Unrelated jobs
-// are never listed or copied; callers still verify ownership live before deletion.
+// IndexedAllocationConflicts finds active jobs connected to the requested
+// ownership keys in a single informer snapshot.
 func IndexedAllocationConflicts(ctx context.Context, informer slurmclient.InformerCache, keys sets.Set[string]) ([]api.V0044JobInfo, error) {
-	pending, visited := keys.Clone(), sets.New[string]()
-	seen := sets.New[object.ObjectKey]()
-	var jobs []api.V0044JobInfo
-	for len(pending) != 0 {
-		cached := &api.V0044JobInfoObjectList{}
-		values := sets.List(pending)
-		if err := informer.ByIndexes(ctx, map[string][]string{allocationConflictIndex: values}, cached); err != nil {
+	lookupKeys := keys.Clone()
+	for len(lookupKeys) != 0 {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		visited.Insert(values...)
-		pending.Clear()
-		for _, job := range cached.Items {
-			if seen.Has(job.GetKey()) {
-				continue
-			}
-			seen.Insert(job.GetKey())
-			jobs = append(jobs, job)
-			for _, key := range allocationConflictKeys(&job) {
-				if !visited.Has(key) {
-					pending.Insert(key)
-				}
-			}
+		cached := &api.V0044JobInfoObjectList{}
+		if err := informer.ByIndexes(ctx, map[string][]string{allocationConflictIndex: lookupKeys.UnsortedList()}, cached); err != nil {
+			return nil, err
+		}
+		// A refresh can change any previously queried key. Keep only the keys
+		// between reads until one result covers all the ownership it describes.
+		queriedCount := len(lookupKeys)
+		for i := range cached.Items {
+			lookupKeys.Insert(allocationConflictKeys(&cached.Items[i])...)
+		}
+		if len(lookupKeys) == queriedCount {
+			return cached.Items, nil
 		}
 	}
-	return jobs, nil
+	return nil, nil
 }
