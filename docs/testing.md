@@ -287,6 +287,9 @@ stats; `results.json` and `timeline.csv` contain the details. CI retains the
 same artifacts. Set `SLURM_VALUES=/path/to/values.yaml` during cluster setup to
 apply extra Slurm Helm values, including CI-owned configuration.
 
+Set `BENCHMARK_NAMESPACE_CLEANUP_TIMEOUT_SECONDS` to change how long the runner
+waits for namespace deletion. The default is 300 seconds.
+
 ### DRA devices
 
 By default, pods request GPUs through the `nvidia.com/gpu` extended resource.
