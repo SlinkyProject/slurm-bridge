@@ -316,6 +316,9 @@ func (r *realSlurmControl) AddNode(ctx context.Context, node *corev1.Node, nodeI
 		return err
 	}
 
+	if r.cachedExternalNodeMatches(ctx, key, node) {
+		return nil
+	}
 	slurmNode := &api.V0044Node{}
 	err = r.Get(ctx, key, slurmNode, &slurmclient.GetOptions{SkipCache: true})
 	if err == nil {
@@ -338,11 +341,11 @@ func (r *realSlurmControl) AddNode(ctx context.Context, node *corev1.Node, nodeI
 	}
 
 	annotations := node.GetAnnotations()
-	desiredFeatures, err := r.desiredNodeFeatures(ctx, annotations)
-	if err != nil {
+	partitions := splitAnnotationList(annotations[wellknown.AnnotationExternalNodePartitions])
+	if err := r.validateNodePartitions(ctx, partitions); err != nil {
 		return err
 	}
-	features := strings.Join(structutils.SortedDedup(structutils.MergeList(desiredFeatures, []string{wellknown.SlurmFeatureGRESCompatible})), ",")
+	features := strings.Join(desiredNodeFeatures(partitions, annotations), ",")
 
 	// Create node configuration string
 	// Format: NodeName=<name> CPUs=<cpus> RealMemory=<memory_mb> State=External [Feature=<features>] [Gres=<gres>] [GresConf=<gresconf>]
@@ -396,6 +399,23 @@ func (r *realSlurmControl) AddNode(ctx context.Context, node *corev1.Node, nodeI
 	}
 
 	return nil
+}
+
+// A cached match can postpone reconciliation until the next informer update.
+func (r *realSlurmControl) cachedExternalNodeMatches(ctx context.Context, key slurmobject.ObjectKey, node *corev1.Node) bool {
+	cached := &api.V0044Node{}
+	nodes := r.GetInformer(cached.GetType())
+	if nodes == nil {
+		return false
+	}
+	if synced, err := nodes.HasSynced(); !synced || err != nil {
+		return false
+	}
+	return nodes.Get(ctx, key, cached) == nil &&
+		slurmutils.GetStateAsSet(cached.State).Has(api.V0044NodeStateEXTERNAL) &&
+		ptr.Deref(cached.Comment, "") != "" &&
+		ptr.Deref(cached.Topology, "") == node.Annotations[wellknown.AnnotationNodeTopologySpec] &&
+		nodeFeatureUpdate(node, cached) == nil
 }
 
 // UpdateHybridNode implements SlurmControlInterface.
@@ -741,39 +761,33 @@ func (r *realSlurmControl) updateNodeTopology(ctx context.Context, node *corev1.
 	return nil
 }
 
-// updateNodeFeatures updates an existing Slurm node so its features match the
-// partition and feature annotations.
-func (r *realSlurmControl) updateNodeFeatures(ctx context.Context, node *corev1.Node, slurmNode *api.V0044Node) error {
-	logger := log.FromContext(ctx)
-
-	annotations := node.GetAnnotations()
-	partitions := splitAnnotationList(annotations[wellknown.AnnotationExternalNodePartitions])
-	desiredFeatures, err := r.desiredNodeFeatures(ctx, annotations)
-	if err != nil {
-		return err
-	}
-	desiredFeatures = append(desiredFeatures, wellknown.SlurmFeatureGRESCompatible)
-
-	desired := structutils.SortedDedup(desiredFeatures)
-	curAvailable := ptr.Deref(slurmNode.Features, api.V0044CsvString{})
-	curActive := ptr.Deref(slurmNode.ActiveFeatures, api.V0044CsvString{})
-
-	inSync := set.New(desired...).Equal(set.New(curAvailable...)) &&
-		set.New(desired...).Equal(set.New(curActive...))
+// nodeFeatureUpdate computes the annotation-owned feature change without API reads.
+func nodeFeatureUpdate(node *corev1.Node, slurmNode *api.V0044Node) *api.V0044UpdateNodeMsg {
+	partitions := splitAnnotationList(node.Annotations[wellknown.AnnotationExternalNodePartitions])
+	desired := desiredNodeFeatures(partitions, node.Annotations)
+	available := ptr.Deref(slurmNode.Features, api.V0044CsvString{})
+	active := ptr.Deref(slurmNode.ActiveFeatures, api.V0044CsvString{})
 	partitionsMatch := len(partitions) == 0 || featuresEqual(slurmNode.Partitions, partitions)
-	if inSync && partitionsMatch {
+	if set.New(desired...).Equal(set.New(available...)) && set.New(desired...).Equal(set.New(active...)) && partitionsMatch {
 		return nil
 	}
-	req := api.V0044UpdateNodeMsg{
-		Features:    ptr.To(api.V0044CsvString(desired)),
-		FeaturesAct: ptr.To(api.V0044CsvString(desired)),
+	return &api.V0044UpdateNodeMsg{Features: ptr.To(api.V0044CsvString(desired)), FeaturesAct: ptr.To(api.V0044CsvString(desired))}
+}
+
+// updateNodeFeatures reconciles features to the partition and feature annotations.
+func (r *realSlurmControl) updateNodeFeatures(ctx context.Context, node *corev1.Node, slurmNode *api.V0044Node) error {
+	if err := r.validateNodePartitions(ctx, splitAnnotationList(node.Annotations[wellknown.AnnotationExternalNodePartitions])); err != nil {
+		return err
 	}
-	logger.Info("Updating Slurm node features to match annotation", "node", klog.KObj(node),
-		"slurmNode", slurmNode.GetKey(), "features", desired)
-	if err := r.Update(ctx, slurmNode, req); err != nil {
+	req := nodeFeatureUpdate(node, slurmNode)
+	if req == nil {
+		return nil
+	}
+	log.FromContext(ctx).Info("Updating Slurm node features to match annotation", "node", klog.KObj(node),
+		"slurmNode", slurmNode.GetKey(), "features", *req.Features)
+	if err := r.Update(ctx, slurmNode, *req); err != nil {
 		return fmt.Errorf("could not update node features on node %v: %w", ptr.Deref(slurmNode.Name, "name not found"), err)
 	}
-
 	return nil
 }
 
@@ -804,18 +818,18 @@ func (r *realSlurmControl) RemoveNode(ctx context.Context, node *corev1.Node) er
 	return nil
 }
 
-// desiredNodeFeatures computes the ordered, de-duplicated list of Slurm node
-// features to write to UpdateNode.Features.
-func (r *realSlurmControl) desiredNodeFeatures(ctx context.Context, annotations map[string]string) ([]string, error) {
-	partitionFeatures := splitAnnotationList(annotations[wellknown.AnnotationExternalNodePartitions])
-	for _, partition := range partitionFeatures {
+func desiredNodeFeatures(partitions []string, annotations map[string]string) []string {
+	features := splitAnnotationList(annotations[wellknown.AnnotationNodeFeaturesSpec])
+	return structutils.SortedDedup(structutils.MergeList(partitions, features, []string{wellknown.SlurmFeatureGRESCompatible}))
+}
+
+func (r *realSlurmControl) validateNodePartitions(ctx context.Context, partitions []string) error {
+	for _, partition := range partitions {
 		if err := r.validatePartitionExists(ctx, partition); err != nil {
-			return nil, fmt.Errorf("could not validate partition %q: %w", partition, err)
+			return fmt.Errorf("could not validate partition %q: %w", partition, err)
 		}
 	}
-	specFeatures := splitAnnotationList(annotations[wellknown.AnnotationNodeFeaturesSpec])
-
-	return structutils.SortedDedup(structutils.MergeList(partitionFeatures, specFeatures)), nil
+	return nil
 }
 
 // validatePartitionExists checks if a Slurm partition exists using the GetPartitionInfo API.
