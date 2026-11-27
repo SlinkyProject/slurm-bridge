@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjobir"
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/workloadtrace"
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
 
@@ -173,6 +174,7 @@ func (r *Reconciler) prepareTerminalPod(ctx context.Context, req reconcile.Reque
 		logger.Error(err, "failed to remove finalizer", "pod", podKey)
 		return err
 	}
+	workloadtrace.Emit(pod, "cleanup-finalizer-removed")
 
 	return nil
 }
