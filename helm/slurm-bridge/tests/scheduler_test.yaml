@@ -591,3 +591,11 @@ tests:
           content:
             name: SLURM_JWT_FILE
             value: /var/run/secrets/slurm/auth-token
+  - it: configures scheduler parallelism for allocation binding
+    template: scheduler/configmap.yaml
+    set:
+      schedulerConfig.parallelism: 64
+    asserts:
+      - matchRegex:
+          path: data["scheduler-config.yaml"]
+          pattern: 'parallelism: 64'
