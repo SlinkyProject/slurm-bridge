@@ -39,6 +39,8 @@ scheduler:
   podWorkers: null
   # -- (int) Max concurrent allocation lifecycle workers. Unset keeps the default (10).
   registrationWorkers: null
+  # -- (integer) Max concurrent node reconciliation workers. Unset uses the scheduler default.
+  nodeWorkers: null
   # -- The image to use, `${repository}:${tag}`.
   # Ref: https://kubernetes.io/docs/concepts/containers/images/#image-names
   image:

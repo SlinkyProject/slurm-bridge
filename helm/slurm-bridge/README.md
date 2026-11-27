@@ -57,6 +57,7 @@ Kubernetes: `>= 1.34.0-0`
 | scheduler.image | object | `{"pullPolicy":"IfNotPresent","repository":"ghcr.io/slinkyproject/slurm-bridge-scheduler","tag":""}` | The image to use, `${repository}:${tag}`. Ref: https://kubernetes.io/docs/concepts/containers/images/#image-names |
 | scheduler.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
 | scheduler.nodeSelector | map[string]string | `{}` | Node label selector for pod assignment. Ref: https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#nodeselector |
+| scheduler.nodeWorkers | integer | `nil` | Max concurrent node reconciliation workers. Unset uses the scheduler default. |
 | scheduler.pdb | object | `{"enabled":false,"maxUnavailable":null,"minAvailable":1}` | PodDisruptionBudget for the scheduler deployment |
 | scheduler.pdb.enabled | bool | `false` | Enable PodDisruptionBudget. Only rendered when `replicaCount` is greater than 1, since a PDB over a single replica blocks node drains. |
 | scheduler.pdb.maxUnavailable | string | `nil` | Maximum pods that may be unavailable (int or quoted percent). Rendered only when set, and takes precedence over `minAvailable`. |
