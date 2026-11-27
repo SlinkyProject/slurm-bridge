@@ -1,0 +1,112 @@
+# SPDX-FileCopyrightText: Copyright (C) SchedMD LLC.
+# SPDX-License-Identifier: Apache-2.0
+suite: scheduler API priority
+templates:
+  - scheduler/flowschema.yaml
+release:
+  name: test-release
+  namespace: test-namespace
+tests:
+  - it: leaves API priority to the cluster by default
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: renders with reused values from before apiPriority existed
+    set:
+      scheduler.apiPriority: null
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: separates Event writes from Pod binding
+    set:
+      scheduler.apiPriority.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: spec.priorityLevelConfiguration.name
+          value: workload-low
+        documentIndex: 1
+      - equal:
+          path: spec.matchingPrecedence
+          value: 799
+        documentIndex: 1
+      - equal:
+          path: spec.rules[0].resourceRules
+          value:
+            - verbs: [create, patch, update]
+              apiGroups: ["", events.k8s.io]
+              resources: [events]
+              namespaces: ["*"]
+        documentIndex: 1
+      - equal:
+          path: spec.priorityLevelConfiguration.name
+          value: workload-high
+        documentIndex: 2
+      - equal:
+          path: spec.rules[0].resourceRules
+          value:
+            - verbs: [create]
+              apiGroups: [""]
+              resources: [pods/binding]
+              namespaces: ["*"]
+        documentIndex: 2
+      - notExists:
+          path: spec.rules[0].nonResourceRules
+        documentIndex: 2
+      - equal:
+          path: spec.matchingPrecedence
+          value: 800
+        documentIndex: 2
+      - equal:
+          path: spec.rules[0].subjects[0].serviceAccount
+          value:
+            name: slurm-bridge-scheduler
+            namespace: test-namespace
+        documentIndex: 2
+  - it: classifies scheduler lease requests in the install namespace
+    set:
+      scheduler.apiPriority.enabled: true
+    asserts:
+      - equal:
+          path: spec.priorityLevelConfiguration.name
+          value: leader-election
+        documentIndex: 0
+      - equal:
+          path: spec.matchingPrecedence
+          value: 798
+        documentIndex: 0
+      - equal:
+          path: spec.rules[0].resourceRules
+          value:
+            - verbs: [get, create, update]
+              apiGroups: [coordination.k8s.io]
+              resources: [leases]
+              namespaces: [test-namespace]
+        documentIndex: 0
+      - equal:
+          path: spec.rules[0].subjects[0].serviceAccount
+          value:
+            name: slurm-bridge-scheduler
+            namespace: test-namespace
+        documentIndex: 0
+  - it: uses configured scheduler identity and priority levels
+    set:
+      scheduler.apiPriority.enabled: true
+      namespaceOverride: other-namespace
+      schedulerConfig.schedulerName: other-scheduler
+      scheduler.apiPriority.priorityLevelConfigurationName: scheduler-priority
+      scheduler.apiPriority.eventsPriorityLevelConfigurationName: event-priority
+    asserts:
+      - equal:
+          path: spec.priorityLevelConfiguration.name
+          value: event-priority
+        documentIndex: 1
+      - equal:
+          path: spec.priorityLevelConfiguration.name
+          value: scheduler-priority
+        documentIndex: 2
+      - equal:
+          path: spec.rules[0].subjects[0].serviceAccount.name
+          value: other-scheduler
+        documentIndex: 2

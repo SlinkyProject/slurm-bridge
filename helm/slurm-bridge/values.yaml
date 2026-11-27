@@ -33,6 +33,13 @@ upgradeHook:
 
 # Default values for slurm-bridge.
 scheduler:
+  apiPriority:
+    # -- Opt in to cluster-wide API Priority and Fairness rules for high-scale scheduling.
+    enabled: false
+    # -- Existing priority level for Pod binding requests.
+    priorityLevelConfigurationName: workload-high
+    # -- Existing priority level for Event writes.
+    eventsPriorityLevelConfigurationName: workload-low
   # -- Controllers to enable: node, registration, or [] to disable both.
   controllers: [node, registration]
   # -- (int) Deprecated; allocation lifecycle uses registrationWorkers. Accepted for compatibility.
