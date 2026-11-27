@@ -137,6 +137,7 @@ func TestCachedPlacementRequiresLiveConfirmation(t *testing.T) {
 						wantStatus = fwk.Unschedulable
 					}
 				default:
+					sb.kubeNodeIndex = testKubeNodeIndex(t, kc)
 					status = sb.PreBind(t.Context(), state, pod, "node1")
 				}
 				if status.Code() != wantStatus || control.reads != 1 {
