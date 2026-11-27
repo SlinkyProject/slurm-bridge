@@ -574,3 +574,20 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --node-workers=30
+  - it: appends scheduler environment variables
+    template: scheduler/deployment.yaml
+    set:
+      scheduler.extraEnv:
+        - name: GOMEMLIMIT
+          value: 4GiB
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: 4GiB
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SLURM_JWT_FILE
+            value: /var/run/secrets/slurm/auth-token

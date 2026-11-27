@@ -41,6 +41,8 @@ scheduler:
   registrationWorkers: null
   # -- (integer) Max concurrent node reconciliation workers. Unset uses the scheduler default.
   nodeWorkers: null
+  # -- Additional environment variables for the scheduler container.
+  extraEnv: []
   # -- The image to use, `${repository}:${tag}`.
   # Ref: https://kubernetes.io/docs/concepts/containers/images/#image-names
   image:
