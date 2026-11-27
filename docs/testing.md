@@ -268,6 +268,10 @@ export E2E_KUBE_CONTEXT=kind-slinky-benchmark
 make benchmark
 ```
 
+When preparing the cluster with `--kwok`, set `KWOK_WORKERS` for Pod stages and
+Node leases (default 16) or `KWOK_NODE_STAGE_WORKERS` for Node stages (default
+4).
+
 Workflow YAML settings accept `${ENV_VAR:-default}`, for example
 `BENCHMARK_INFERENCE_JOBS=60 BENCHMARK_TRAINING_JOBS=20 make benchmark`. Set
 `BENCHMARK_CONFIG_DIR` to a checked-out configuration bundle (including from the
