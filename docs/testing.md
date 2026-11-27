@@ -303,6 +303,18 @@ apply extra Slurm Helm values, including CI-owned configuration.
 Set `BENCHMARK_NAMESPACE_CLEANUP_TIMEOUT_SECONDS` to change how long the runner
 waits for namespace deletion. The default is 300 seconds.
 
+### Workload phase tracing
+
+Set `scheduler.slinky.slurm.net/trace: "true"` in the Pod template's
+`metadata.annotations` to trace registration, scheduling, binding observation,
+and cleanup. Each `WORKLOAD_TRACE` record includes the stage, UTC timestamp,
+namespace, workload name, and Pod UID. Start log capture before the run:
+
+```sh
+kubectl --context "$E2E_KUBE_CONTEXT" -n slurm logs -f deployment/slurm-bridge-scheduler |
+  sed -n 's/^WORKLOAD_TRACE //p' > workload-trace.jsonl
+```
+
 ### DRA devices
 
 By default, pods request GPUs through the `nvidia.com/gpu` extended resource.
