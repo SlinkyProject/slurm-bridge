@@ -7,6 +7,7 @@
 - [Scheduler](#scheduler)
   - [Table of Contents](#table-of-contents)
   - [Overview](#overview)
+  - [API priority at high scale](#api-priority-at-high-scale)
   - [Design](#design)
     - [Native gang state](#native-gang-state)
     - [Sequence Diagram](#sequence-diagram)
@@ -31,6 +32,30 @@ The scheduler and controllers share the Kubernetes connection configured by
 overrides `clientConnection.kubeconfig` for both. Controllers-only mode
 (`--enable-scheduler=false`) uses the standard controller-runtime kubeconfig
 loading rules.
+
+## API priority at high scale
+
+The chart uses the cluster's existing API Priority and Fairness policy by
+default. If Event traffic competes with Pod binding at scale, a cluster
+administrator can opt in with these Helm values:
+
+```yaml
+scheduler:
+  apiPriority:
+    enabled: true
+```
+
+For the scheduler ServiceAccount, the chart assigns Lease reads, creates, and
+updates in the install namespace to `leader-election`, Event writes to
+`workload-low`, and Pod binding creates to `workload-high`. All other requests
+follow cluster policy. The chart installs three cluster-scoped FlowSchemas and
+uses existing PriorityLevelConfigurations.
+
+Before enabling, check that these priority levels exist and review overlapping
+FlowSchemas: lower matching precedence numbers win (the chart uses 798–800).
+After enabling, check `kubectl get flowschemas` for missing priority levels. A
+schema with `Dangling=True` is skipped. Verify lease renewal and Pod binding
+latency during representative Event traffic before relying on the policy.
 
 ## Design
 
