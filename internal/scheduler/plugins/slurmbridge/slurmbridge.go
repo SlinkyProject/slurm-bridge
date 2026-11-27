@@ -1026,11 +1026,10 @@ func (sb *SlurmBridge) PreBind(ctx context.Context, state fwk.CycleState, pod *c
 	// Note that whole node allocations in slurm will look like all
 	// resources were requested, but that doesn't mean the pod
 	// intended to use them.
-	node := &corev1.Node{}
-	if err := sb.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
-		return fwk.NewStatus(fwk.Error, err.Error())
+	slurmNode, err := sb.kubeNodeIndex.slurmName(nodeName)
+	if err != nil {
+		return fwk.AsStatus(err)
 	}
-	slurmNode := nodecontrollerutils.GetSlurmNodeName(node)
 	var resources *slurmcontrol.NodeResources
 	if s.native != nil {
 		if s.nodeName != nodeName {

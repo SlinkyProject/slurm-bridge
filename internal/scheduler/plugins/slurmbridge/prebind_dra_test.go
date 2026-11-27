@@ -63,9 +63,10 @@ func TestSlurmBridge_PreBind_GetResources(t *testing.T) {
 	}
 	spy := &getResourcesSpy{}
 	sb := &SlurmBridge{
-		Client:       fake.NewClientBuilder().WithObjects(node).Build(),
-		slurmControl: spy,
-		draRegistry:  dra.DefaultRegistry(),
+		Client:        fake.NewClientBuilder().Build(),
+		kubeNodeIndex: testKubeNodeIndex(t, fake.NewClientBuilder().WithObjects(node).Build()),
+		slurmControl:  spy,
+		draRegistry:   dra.DefaultRegistry(),
 	}
 
 	ir := &slurmjobir.SlurmJobIR{Components: []slurmjobir.SlurmJobComponent{{Pods: corev1.PodList{Items: []corev1.Pod{*pod}}}}}

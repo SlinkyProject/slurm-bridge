@@ -18,6 +18,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -33,6 +34,7 @@ import (
 	"k8s.io/kubernetes/pkg/scheduler/util/assumecache"
 	"k8s.io/utils/ptr"
 	kubeclient "sigs.k8s.io/controller-runtime/pkg/client"
+	kubefake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	nodeutils "github.com/SlinkyProject/slurm-bridge/internal/controller/node/utils"
 	"github.com/SlinkyProject/slurm-bridge/internal/features"
@@ -251,5 +253,32 @@ func TestIndexedSlurmToKubeNodes(t *testing.T) {
 		if action.GetVerb() == "get" || action.GetVerb() == "list" {
 			t.Fatalf("unexpected live node read after informer sync: %s", action.GetVerb())
 		}
+	}
+}
+
+func TestCachedSlurmNodeName(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", Labels: map[string]string{wellknown.LabelSlurmNodeName: "cn1"}}}
+	reader := kubefake.NewClientBuilder().WithObjects(node).Build()
+	index := testKubeNodeIndex(t, reader)
+	if got, err := index.slurmName("worker"); err != nil || got != "cn1" {
+		t.Fatalf("lookup=%q,%v", got, err)
+	}
+	changed := node.DeepCopy()
+	changed.Labels[wellknown.LabelSlurmNodeName] = "cn2"
+	if err := index.index.Update(changed); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := index.slurmName("worker"); err != nil || got != "cn2" {
+		t.Fatalf("updated lookup=%q,%v", got, err)
+	}
+	if err := index.index.Delete(changed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.slurmName("worker"); !apierrors.IsNotFound(err) {
+		t.Fatalf("deleted node: %v", err)
+	}
+	index.hasSynced = func() bool { return false }
+	if _, err := index.slurmName("worker"); err == nil {
+		t.Fatal("unsynced cache accepted")
 	}
 }
