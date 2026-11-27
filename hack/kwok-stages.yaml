@@ -38,3 +38,135 @@ spec:
             startedAt: {{ $now | Quote }}
       {{ end }}
       phase: Succeeded
+---
+# Guard the ready transition: delayed Pending snapshots must not restart a Pod.
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: pod-ready
+spec:
+  resourceRef:
+    apiGroup: v1
+    kind: Pod
+  selector:
+    matchExpressions:
+      - key: .metadata.deletionTimestamp
+        operator: DoesNotExist
+      - key: .status.phase
+        operator: In
+        values: [Pending]
+      - key: .status.conditions.[] | select( .type == "Ready" ) | .status
+        operator: NotIn
+        values: ['True']
+  # Clear the status template installed by the stage-fast Helm chart.
+  next:
+  steps:
+    - patch:
+        type: json
+        subresource: status
+        template: |
+          - op: test
+            path: /metadata/resourceVersion
+            value: {{ .metadata.resourceVersion | Quote }}
+          - op: test
+            path: /status/phase
+            value: Pending
+          {{ $now := Now }}
+          {{ if hasKey (.metadata.annotations | default dict) "benchmark.slinky.slurm.net/runtime" }}
+          - op: add
+            path: /metadata/annotations/benchmark.slinky.slurm.net~1started-at
+            value: {{ $now | Quote }}
+          {{ end }}
+
+          - op: add
+            path: /status/conditions
+            value:
+              {{ $readyTypes := list "Initialized" "Ready" "ContainersReady" }}
+              {{ range .spec.readinessGates }}
+              {{ $readyTypes = append $readyTypes .conditionType }}
+              {{ end }}
+              {{ range .status.conditions }}
+              {{ if not (has .type $readyTypes) }}
+              - {{ . | toJson }}
+              {{ end }}
+              {{ end }}
+              - lastTransitionTime: {{ $now | Quote }}
+                status: "True"
+                type: Initialized
+              - lastTransitionTime: {{ $now | Quote }}
+                status: "True"
+                type: Ready
+              - lastTransitionTime: {{ $now | Quote }}
+                status: "True"
+                type: ContainersReady
+              {{ range .spec.readinessGates }}
+              - lastTransitionTime: {{ $now | Quote }}
+                status: "True"
+                type: {{ .conditionType | Quote }}
+              {{ end }}
+
+          - op: add
+            path: /status/containerStatuses
+            value:
+              {{ range .spec.containers }}
+              - image: {{ .image | Quote }}
+                name: {{ .name | Quote }}
+                ready: true
+                restartCount: 0
+                state:
+                  running:
+                    startedAt: {{ $now | Quote }}
+              {{ end }}
+
+          - op: add
+            path: /status/initContainerStatuses
+            value:
+              {{ range .spec.initContainers }}
+              - image: {{ .image | Quote }}
+                name: {{ .name | Quote }}
+                ready: true
+                restartCount: 0
+                {{ if eq .restartPolicy "Always" }}
+                started: true
+                state:
+                  running:
+                    startedAt: {{ $now | Quote }}
+                {{ else }}
+                state:
+                  terminated:
+                    exitCode: 0
+                    finishedAt: {{ $now | Quote }}
+                    reason: Completed
+                    startedAt: {{ $now | Quote }}
+                {{ end }}
+              {{ end }}
+              {{ $hostIPs := NodeIPsWith .spec.nodeName }}
+              {{ with $hostIPs }}
+          - op: add
+            path: /status/hostIP
+            value: {{ index . 0 | Quote }}
+          - op: add
+            path: /status/hostIPs
+            value:
+              {{ range . }}
+              - ip: {{ . | Quote }}
+              {{ end }}
+              {{ end }}
+              {{ $podIPs := PodIPsWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) }}
+              {{ with $podIPs }}
+          - op: add
+            path: /status/podIP
+            value: {{ index . 0 | Quote }}
+          - op: add
+            path: /status/podIPs
+            value:
+              {{ range . }}
+              - ip: {{ . | Quote }}
+              {{ end }}
+              {{ end }}
+          - op: add
+            path: /status/phase
+            value: Running
+          - op: add
+            path: /status/startTime
+            value: {{ $now | Quote }}
