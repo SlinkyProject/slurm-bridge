@@ -48,6 +48,7 @@ export BENCHMARK_TEMPLATE
 locked=false
 namespace_owned=false
 knavigator_pid=""
+slurm_log_pid=""
 kube() { kubectl --context "$CONTEXT" --request-timeout=30s "$@"; }
 slurm() { kube exec -n slurm slurm-controller-0 -c slurmctld -- "$@"; }
 run_workflow() {
@@ -63,6 +64,13 @@ run_workflow() {
 		jq -j 'to_entries[] | .key + "=" + .value + "\u0000"' "${workflow%.yaml}.vars.json"
 	)
 	exec "$KNAVIGATOR" "${args[@]}" "$@"
+}
+allocation_timeouts() {
+	awk '/Time limit exhausted for JobId=[0-9]/ {
+		sub(/^.*Time limit exhausted for JobId=/, "")
+		sub(/[^0-9].*$/, "")
+		ids[$0] = 1
+	} END {for (id in ids) count++; print count+0}' "$@"
 }
 report_progress() {
 	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json.tmp" || return
@@ -153,7 +161,7 @@ diagnostics() {
 	done
 }
 finish() {
-	local status=$?
+	local status=$? timeouts=0
 	trap - EXIT INT TERM
 	[[ -z $knavigator_pid ]] || {
 		kill "$knavigator_pid" 2>/dev/null || true
@@ -167,6 +175,24 @@ finish() {
 				status=1
 				slurm scancel --partition=slurm-bridge --full || true
 			}
+		fi
+		if [[ -n $slurm_log_pid ]]; then
+			# An allocation can expire while namespace deletion or wait_idle is in progress.
+			if ! kill -0 "$slurm_log_pid" 2>/dev/null; then
+				echo 'FAIL: Slurm log stream ended before cleanup finished' >&2
+				status=1
+			fi
+			kill "$slurm_log_pid" 2>/dev/null || true
+			wait "$slurm_log_pid" 2>/dev/null || true
+			kube logs -n slurm slurm-controller-0 -c logfile --since-time="$workload_start" >"$artifacts/slurm-controller-final.log" || status=1
+			if timeouts=$(allocation_timeouts "$artifacts/slurm-controller.log" "$artifacts/slurm-controller-final.log"); then
+				echo "Observed Slurm allocation timeouts: $timeouts"
+				((timeouts == 0)) || status=1
+			else
+				echo 'FAIL: could not count Slurm allocation timeouts' >&2
+				timeouts=null
+				status=1
+			fi
 		fi
 		kube delete namespace slurm-bridge-benchmark-lock --wait=false || status=1
 	fi
@@ -189,7 +215,8 @@ finish() {
 			"Jobs: completed=\(.completed) failed=\(.failed) active=\(.active) waiting=\(.waiting)"
 		' "$artifacts/progress.json" | tee "$artifacts/summary.txt" || status=1
 	fi
-	jq -n --argjson status "$status" '{exit_code: $status, passed: ($status == 0)}' >"$artifacts/run-result.json"
+	jq -n --argjson status "$status" --argjson timeouts "$timeouts" \
+		'{exit_code: $status, passed: ($status == 0), observed_allocation_timeouts: $timeouts}' >"$artifacts/run-result.json"
 	echo "Benchmark exit status: $status; artifacts: $artifacts"
 	exit "$status"
 }
@@ -243,6 +270,10 @@ wait_idle
 kube create namespace "$namespace"
 namespace_owned=true
 started=$SECONDS
+workload_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+kubectl --context "$CONTEXT" logs --follow -n slurm slurm-controller-0 -c logfile \
+	--since-time="$workload_start" >"$artifacts/slurm-controller.log" &
+slurm_log_pid=$!
 run_workflow "$artifacts/workload.yaml" -speedup "$SPEEDUP" -results "$artifacts" -results.timeout "$TIMEOUT" > >(tee "$artifacts/knavigator.log") 2>&1 &
 knavigator_pid=$!
 next_report=$SECONDS
@@ -281,5 +312,5 @@ while true; do
 	fi
 	sleep 2
 done
-echo 'PASS: all benchmark workloads completed'
+echo 'All benchmark workloads completed'
 # EXIT captures diagnostics and verifies cleanup releases every Slurm allocation.
