@@ -17,13 +17,9 @@
       - [Kyverno MutatingPolicy to set `slurmjob.slinky.slurm.net/account` and `slurmjob.slinky.slurm.net/user-id` on the user's behalf](#kyverno-mutatingpolicy-to-set-slurmjobslinkyslurmnetaccount-and-slurmjobslinkyslurmnetuser-id-on-the-users-behalf)
       - [Kyverno ValidatingPolicy to ensure users are submitting to a specific partition](#kyverno-validatingpolicy-to-ensure-users-are-submitting-to-a-specific-partition)
   - [Tenant Quota Enforcement](#tenant-quota-enforcement)
-    - [Required Slurm setup](#required-slurm-setup)
-    - [What Slurm charges for a workload](#what-slurm-charges-for-a-workload)
-    - [Pods without CPU or memory requests](#pods-without-cpu-or-memory-requests)
-    - [Limits that were verified](#limits-that-were-verified)
-    - [What Slurm limits do not cover](#what-slurm-limits-do-not-cover)
-    - [Pairing with ResourceQuota](#pairing-with-resourcequota)
-    - [Diagnosing a workload blocked by a limit](#diagnosing-a-workload-blocked-by-a-limit)
+    - [Configuring accounting and limits](#configuring-accounting-and-limits)
+    - [Exclusive and non-exclusive workloads](#exclusive-and-non-exclusive-workloads)
+    - [Limitations](#limitations)
 
 <!-- mdformat-toc end -->
 
@@ -317,167 +313,116 @@ Policy enforce-qos-limits failed: provided qos is not a permitted qos for user
 
 ## Tenant Quota Enforcement
 
-Slurm-bridge does not enforce quota itself. It passes the tenant identity to
-Slurm through the `user-id`, `account`, and `qos` annotations, and Slurm applies
-the limits stored in slurmdbd for that association and QOS. The behavior below
-was verified on Slurm 26.05 with `select/cons_tres` and `CR_CORE_MEMORY`, on
-Kind clusters with mocked GPUs.
+Slurm-bridge does not enforce quota itself. Each workload becomes a Slurm
+external job owned by the user and account in its
+`slurmjob.slinky.slurm.net/user-id` and `slurmjob.slinky.slurm.net/account`
+annotations. Slurm applies that account's limits to the job, as it does for
+native Slurm jobs. A workload over a limit stays `Pending` until the tenant's
+other workloads release resources.
 
-### Required Slurm setup
+This requires [Slurm accounting][slurm-accounting]. Without it, Slurm accepts
+any account name and applies no limits.
 
-- **slurmdbd is required.** Without it (`AccountingStorageType` unset), Slurm
-  accepts any `account` value, including accounts that do not exist, and applies
-  no limits.
-- Set `AccountingStorageEnforce=limits,qos` in `slurm.conf`. `limits` implies
-  `associations`.
-- Add every GRES you want to limit to `AccountingStorageTRES`, for example
-  `AccountingStorageTRES=gres/gpu`. To limit one GPU type, add the typed TRES as
-  well, for example `gres/gpu:gpu.nvidia.com`.
-- The tenant's Slurm user must resolve to a UID on the slurmctld host, and must
-  have an association with the account. Slurm-bridge does not create users,
-  accounts, or QOS; the [IDP connection script](#idp-connection-script) or
-  another administrator process must create them with `sacctmgr`.
-- Do not give the bridge's own Slurm identity (the user of the JWT in
-  `sharedConfig.slurmJwtSecret`) an association. Workloads without a `user-id`
-  annotation are submitted as that identity, so without an association Slurm
-  rejects them. With an association, they run under that account and outside
-  every tenant limit.
-- Set the `user-id` and `account` annotations with an admission policy, as shown
-  [above](#automated-user-isolation-with-connection-to-an-idp). Slurm rejects an
-  account or QOS the user has no association for, but it cannot tell which
-  Kubernetes user wrote the annotation.
+### Configuring accounting and limits
 
-### What Slurm charges for a workload
+Enable accounting and limit enforcement in the Slurm Helm chart values:
 
-Slurm charges the resources it allocates to the external job, not the resources
-the pods use. Each pod of a group is placed on its own node, and the job
-requests the largest pod's CPU, memory, and GRES on every node.
-
-| Workload                             | Charged TRES                                             |
-| ------------------------------------ | -------------------------------------------------------- |
-| Pod, `exclusive: "false"`            | The pod's CPU, memory, and GRES                          |
-| Pod, exclusive (default)             | Every CPU and GRES on the node, and the pod's memory     |
-| Job, JobSet                          | One Slurm job per pod, each charged as a pod             |
-| Gang PodGroup, LeaderWorkerSet group | Largest pod's CPU, memory, and GRES × the number of pods |
-| CompositePodGroup                    | One job component per PodGroup, each charged as a group  |
-
-- **Exclusive is the default and charges whole nodes.** On 8-CPU nodes with four
-  GPUs of each of two types, a pod requesting 2 CPUs was charged `cpu=8` and
-  `gres/gpu=8`. An account with `GrpTRES=cpu=16` ran two such pods. Size CPU and
-  GRES limits in whole nodes for exclusive workloads, or require
-  `slurmjob.slinky.slurm.net/exclusive: "false"`. An exclusive job never starts
-  under a limit smaller than one node. This includes pods that request no GPU:
-  on nodes with four GPUs, an exclusive CPU-only pod never started under
-  `GrpTRES=gres/gpu=3`.
-- **Groups are charged the maximum, not the sum.** A gang PodGroup with pods
-  requesting 1, 4, and 1 CPUs was charged `cpu=12` and 3 × the largest memory
-  request. A LeaderWorkerSet group with a 4-CPU leader and two 1-CPU workers was
-  also charged `cpu=12`. The charge is never below the sum of the pods'
-  requests.
-- CompositePodGroup job components were allocated without a `billing` TRES, so
-  the account's `billing` usage did not include them. Limit `cpu`, `mem`, and
-  GRES instead.
-- CPU is the larger of the pod's request and limit, rounded up to a whole CPU
-  (`500m` is charged as 1, `2500m` as 3).
-- Memory is the larger of the pod's request and limit, rounded down to a whole
-  mebibyte.
-- The `cpu-per-task` and `mem-per-node` annotations replace the values computed
-  from the pod. A pod with a 4-CPU, 256Mi limit and `cpu-per-task: "1"`,
-  `mem-per-node: 64Mi` ran and was charged `cpu=1,mem=64M`. Prevent tenants from
-  setting them with an admission policy.
-- The `gres` annotation cannot lower a DRA device request. The admission
-  controller rejects a pod whose `gres` annotation conflicts with it, including
-  pods created from a workload's Pod template. A deprecated top-level workload
-  annotation is not checked at admission: the pod never binds, but the Slurm job
-  keeps and is charged for the smaller allocation until the workload is deleted.
-
-### Pods without CPU or memory requests
-
-When a pod has no CPU request or limit, the job requests Slurm's default of one
-CPU. The pod has no CPU limit in Kubernetes, so it can use more CPU than Slurm
-charges.
-
-When a pod has no memory request or limit, the job uses the partition default.
-With no `DefMemPerCPU` or `DefMemPerNode`, Slurm allocates all of the node's
-memory to the job: the tenant is charged a whole node of memory, other jobs
-cannot use that node's memory, and the job never starts under a `GrpTRES` memory
-limit smaller than one node. With a default set, the tenant is charged the
-default while the pod's memory use is unbounded.
-
-Slurm-bridge accepts these pods. To make the charge match usage, add a
-`LimitRange` with `defaultRequest` and `default` to each tenant namespace.
-Kubernetes applies it before the pod reaches Slurm-bridge, so the Slurm job
-requests the defaulted values and Slurm enforces the account's limits against
-them. Alternatively, reject pods without requests with a validating admission
-policy.
-
-### Limits that were verified
-
-| Limit                             | Result when exceeded                             |
-| --------------------------------- | ------------------------------------------------ |
-| Account `GrpTRES=cpu=N`           | Job pends with `AssocGrpCpuLimit`                |
-| Account `GrpTRES=mem=N`           | Job pends with `AssocGrpMemLimit`                |
-| Account `GrpTRES=gres/gpu=N`      | Job pends with `AssocGrpGRES`                    |
-| Account `GrpTRES` on a typed GRES | Job pends with `AssocGrpGRES`                    |
-| Account `GrpTRESMins=gres/gpu=N`  | Job pends with `AssocGrpGRESMinutes`             |
-| QOS `MaxTRESPerUser=cpu=N`        | Job pends with `QOSMaxCpuPerUserLimit`           |
-| QOS `MaxTRESPerUser=gres/gpu=N`   | Job pends with `QOSMaxGRESPerUser`               |
-| Account the user is not in        | Submission rejected, pod stays `SchedulingGated` |
-| QOS the association cannot use    | Submission rejected, pod stays `SchedulingGated` |
-
-A pending job starts when a running workload of the same tenant ends. Completed
-workloads are recorded in `sacct` with their allocated TRES and elapsed time, so
-usage-based limits and fair-share use the charged values described above.
-
-A `GrpTRESMins` limit also ends running workloads. When the account's usage
-passed the limit, Slurm ended the job as `TIMEOUT` and Slurm-bridge deleted its
-pod. Slurm checks usage every `PriorityCalcPeriod` (5 minutes by default), so
-usage can pass the limit before the job ends: a 2-GPU pod with 3 GPU-minutes
-left ran for 5.5 minutes.
-
-### What Slurm limits do not cover
-
-Slurm only accounts for pods that Slurm-bridge schedules.
-
-- In a managed namespace, the admission controller moves pods that use the
-  default scheduler to Slurm-bridge and clears `spec.nodeName` on creation. A
-  pod that names any other scheduler is left alone.
-- In other namespaces, a pod that tolerates the `slinky.slurm.net/managed-node`
-  taint can be scheduled to a bridged node by the default scheduler. Slurm does
-  not see it and still reports the node's resources as free.
-
-Restrict that toleration and custom scheduler names to trusted namespaces with
-an admission policy.
-
-### Pairing with ResourceQuota
-
-A Kubernetes `ResourceQuota` counts the pods' requests and is independent of
-Slurm's limits. It does not see what Slurm charges.
-
-- A `ResourceQuota` also counts pods that Slurm-bridge does not schedule, and
-  rejects a pod over quota when it is created. Use it in namespaces where
-  tenants can create such pods.
-- Set the quota to no more than the Slurm limit, and count it in the same units.
-  With the exclusive default, Slurm charges a whole node for a pod that requests
-  less, so the quota undercounts what the tenant uses. Require
-  `exclusive: "false"` in namespaces that use a `ResourceQuota`.
-
-### Diagnosing a workload blocked by a limit
-
-A pod whose Slurm job is waiting on a limit stays `Pending` with a generic
-`FailedScheduling` event; the Slurm reason is not copied to the pod. Read it
-from Slurm using the job ID in the pod's
-`scheduler.slinky.slurm.net/slurm-jobid` label:
-
-```bash
-squeue --jobs=<job-id> --Format=JobID,Account,State,Reason,tres-alloc
-scontrol show assoc_mgr flags=assoc accounts=<account>
+```yaml
+accounting:
+  enabled: true
+  storageConfig:
+    host: mariadb
+    database: slurm_acct_db
+    username: slurm
+    passwordKeyRef:
+      name: mariadb-password
+      key: password
+controller:
+  extraConfMap:
+    AccountingStorageEnforce:
+      - limits
+      - qos
+    AccountingStorageTRES:
+      - gres/gpu
 ```
 
-A pod whose submission was rejected stays `SchedulingGated` and has a
-`SlurmRegistrationRejected` event. Slurm-bridge retries the submission.
+- `accounting` deploys slurmdbd, which stores the accounts and their limits in
+  the MariaDB or MySQL database named in `storageConfig`.
+- `AccountingStorageEnforce` makes Slurm reject jobs whose user does not belong
+  to the requested account, and apply account and QOS limits.
+- `AccountingStorageTRES` adds GPUs to the resources Slurm tracks, so they can
+  be limited.
+
+Create an account with its limits, and add the tenant's users to it:
+
+```bash
+sacctmgr add account research GrpTRES=cpu=64,gres/gpu=8
+sacctmgr add user alice account=research
+```
+
+`GrpTRES` limits what the account's running jobs can hold at one time. See
+[Slurm resource limits][slurm-resource-limits] for the other limits.
+Slurm-bridge does not create users or accounts; create them with `sacctmgr`, for
+example from the [IDP connection script](#idp-connection-script). Each user must
+also exist on the Slurm controller.
+
+Set the tenant's identity on its Pods:
+
+```yaml
+metadata:
+  annotations:
+    slurmjob.slinky.slurm.net/user-id: alice
+    slurmjob.slinky.slurm.net/account: research
+```
+
+Set these annotations with an
+[admission policy](#automated-user-isolation-with-connection-to-an-idp) so that
+tenants cannot choose another account. A Pod without a `user-id` annotation is
+submitted as the Slurm user of the bridge's token. Do not add that user to an
+account: Slurm then rejects such Pods instead of running them outside every
+limit.
+
+### Exclusive and non-exclusive workloads
+
+How much a Pod counts against a limit depends on the
+`slurmjob.slinky.slurm.net/exclusive` annotation:
+
+- **Exclusive (default):** Slurm allocates the whole node to the Pod. All of the
+  node's CPUs and GPUs count against the limit, whatever the Pod requests.
+- **Non-exclusive (`exclusive: "false"`):** the Pod shares its node. Only the
+  Pod's CPU, memory, and GPU requests count.
+
+For example, on nodes with four GPUs, an account with `GrpTRES=gres/gpu=8` can
+run two exclusive Pods, or eight non-exclusive Pods that request one GPU each.
+Size the limits of exclusive workloads in whole nodes. Each Pod of a multi-Pod
+workload counts the same way.
+
+### Limitations
+
+- **Pods need CPU and memory requests.** Without them, Slurm counts one CPU and
+  the partition's default memory, which does not match what the Pod can use. Add
+  a `LimitRange` to tenant namespaces to set default requests.
+
+- **The `cpu-per-task` and `mem-per-node` annotations replace the Pod's
+  requests** in the Slurm job. Prevent tenants from setting them with an
+  admission policy.
+
+- **Slurm only counts Pods that Slurm-bridge schedules.** A Pod that uses
+  another scheduler, or a Pod outside the managed namespaces that tolerates the
+  `slinky.slurm.net/managed-node` taint, can run on a bridged node without
+  counting against any limit. Restrict that toleration with an admission policy,
+  or add a Kubernetes `ResourceQuota`.
+
+- **The Pod does not show which limit blocks it.** Read the reason from Slurm
+  with the job ID in the Pod's `scheduler.slinky.slurm.net/slurm-jobid` label:
+
+  ```bash
+  squeue --jobs=<job-id> --Format=JobID,Account,State,Reason
+  ```
 
 <!-- Links -->
 
 [kyverno]: https://kyverno.io/
 [kyverno-customize-permissions]: https://kyverno.io/docs/installation/customization/#customizing-permissions
+[slurm-accounting]: https://slurm.schedmd.com/accounting.html
+[slurm-resource-limits]: https://slurm.schedmd.com/resource_limits.html
