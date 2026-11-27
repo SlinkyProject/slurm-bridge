@@ -53,6 +53,7 @@ Kubernetes: `>= 1.34.0-0`
 | namespaceOverride | string | `""` | Overrides the namespace of the release. |
 | scheduler.affinity | object | `{}` | Set affinity for Kubernetes Pod scheduling. Ref: https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#affinity-and-anti-affinity |
 | scheduler.controllers | list | `["node","registration"]` | Controllers to enable: node, registration, or [] to disable both. |
+| scheduler.extraEnv | list | `[]` | Additional environment variables for the scheduler container. |
 | scheduler.featureGates | object | `{"CompositePodGroup":true,"DRAExtendedResource":true,"DynamicResourceAllocation":true,"GenericWorkload":true,"SchedulerPopFromBackoffQ":false,"TopologyAwareWorkloadScheduling":true}` | Scheduler feature gates. GenericWorkload enables native group scheduling and controller registration by default, requiring the built-in Workload and PodGroup APIs on Kubernetes 1.36 or newer. Automatically disabled on Kubernetes 1.35. CompositePodGroup and TopologyAwareWorkloadScheduling require Kubernetes 1.37 and are only enabled when GenericWorkload is enabled. |
 | scheduler.image | object | `{"pullPolicy":"IfNotPresent","repository":"ghcr.io/slinkyproject/slurm-bridge-scheduler","tag":""}` | The image to use, `${repository}:${tag}`. Ref: https://kubernetes.io/docs/concepts/containers/images/#image-names |
 | scheduler.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
