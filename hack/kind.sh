@@ -545,14 +545,28 @@ function kwok::install() {
 		"$SLURM_BRIDGE_TMP/kwok/conf/kwok.yaml"
 	# The config is mounted via subPath, so a config change must roll the controller.
 	local deployment="$SLURM_BRIDGE_TMP/kwok/templates/deployment.yaml"
-	awk '{print} /^    metadata:$/ {
-		print "      annotations:"
-		print "        checksum/config: {{ .Files.Get \"conf/kwok.yaml\" | sha256sum }}"
-	}' "$deployment" >"$SLURM_BRIDGE_TMP/kwok-deployment.yaml"
+	awk '{print}
+		/^spec:$/ {print "  strategy: {type: Recreate}"}
+		/^    metadata:$/ {
+			print "      annotations:"
+			print "        checksum/config: {{ .Files.Get \"conf/kwok.yaml\" | sha256sum }}"
+		}' "$deployment" >"$SLURM_BRIDGE_TMP/kwok-deployment.yaml"
 	mv "$SLURM_BRIDGE_TMP/kwok-deployment.yaml" "$deployment"
+	# Helm's server-side apply keeps API-defaulted rollingUpdate fields on upgrades.
+	local strategy
+	strategy=$(kubectl get deployment kwok-controller -n kube-system --ignore-not-found -o jsonpath='{.spec.strategy.type}')
+	if [[ $strategy == RollingUpdate ]]; then
+		kubectl patch deployment kwok-controller -n kube-system --type=merge \
+			-p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+	fi
+	# Kind has a schedulable control-plane node. Existing clusters choose their own placement.
+	local controller_values=(--set hostNetwork=true)
+	if ! $OPT_EXISTING_CLUSTER; then
+		controller_values+=(--set-string 'nodeSelector.node-role\.kubernetes\.io/control-plane=')
+	fi
 	helm upgrade --install kwok "$SLURM_BRIDGE_TMP/kwok" \
 		--namespace kube-system --create-namespace \
-		--set hostNetwork=true \
+		"${controller_values[@]}" \
 		--wait --timeout=120s
 	helm upgrade --install kwok-stage-fast kwok/stage-fast \
 		--version "$KWOK_CHART_VERSION" \
