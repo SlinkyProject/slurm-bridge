@@ -50,6 +50,9 @@ spec:
         {{- with .Values.scheduler.registrationWorkers }}
         - --registration-workers={{ . }}
         {{- end }}
+        {{- with .Values.scheduler.nodeWorkers }}
+        - --node-workers={{ . }}
+        {{- end }}
         {{- with .Values.scheduler.podWorkers }}
         - --pod-workers={{ . }}
         {{- end }}

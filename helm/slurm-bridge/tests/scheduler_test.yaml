@@ -566,3 +566,11 @@ tests:
       - matchRegex:
           path: data["scheduler-config.yaml"]
           pattern: '(?s)leaderElection:.*leaseDuration: 60s.*renewDeadline: 40s.*retryPeriod: 4s'
+  - it: configures node reconciliation workers
+    template: scheduler/deployment.yaml
+    set:
+      scheduler.nodeWorkers: 30
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --node-workers=30
