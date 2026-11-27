@@ -51,6 +51,7 @@ import (
 	"github.com/SlinkyProject/slurm-bridge/internal/scheduler/plugins/slurmbridge/slurmcontrol"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjob"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjobir"
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/workloadtrace"
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
 
@@ -947,7 +948,9 @@ func (sb *SlurmBridge) populateComponentWithFeasibleNodes(ctx context.Context, s
 	}
 
 	// A cached Pod list can omit registered members. Reserve enough eligible nodes for the submitted batch.
-	if len(feasibleSlurmNodes) < max(component.RegisteredPodCount, len(component.Pods.Items)) {
+	required := max(component.RegisteredPodCount, len(component.Pods.Items))
+	workloadtrace.Emit(pod, "eligibility-decision", "eligible", len(feasibleSlurmNodes), "required", required, "accepted", len(feasibleSlurmNodes) >= required)
+	if len(feasibleSlurmNodes) < required {
 		return fwk.NewStatus(fwk.Unschedulable, "insufficient eligible nodes for allocation")
 	}
 
@@ -993,6 +996,7 @@ func (sb *SlurmBridge) updateExternalJob(ctx context.Context, s *stateData, held
 		if err := sb.slurmControl.ReleaseJob(ctx, id, component.JobInfo.Priority); err != nil {
 			return fwk.AsStatus(err)
 		}
+		workloadtrace.Emit(&component.Pods.Items[0], "hold-released", "jobID", id)
 	}
 	return nil
 }

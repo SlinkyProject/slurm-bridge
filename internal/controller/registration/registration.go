@@ -19,6 +19,7 @@ import (
 	schedulercontrol "github.com/SlinkyProject/slurm-bridge/internal/scheduler/plugins/slurmbridge/slurmcontrol"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjob"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjobir"
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/workloadtrace"
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
 
@@ -74,6 +75,7 @@ func (r *Reconciler) register(ctx context.Context, key Request, pod *corev1.Pod,
 	switch kind, retry := classifyRejection(err); {
 	case err == nil:
 		r.clearRegistrationEvent(key)
+		workloadtrace.Emit(pod, "registration-accepted", "jobID", id, "groupUID", ir.RootPOM.UID)
 	case kind == rejectRequest:
 		r.registrationEvent(key, corev1.EventTypeWarning, "SlurmRegistrationRejected", err.Error())
 		return reconcile.Result{RequeueAfter: retry}, nil
@@ -136,7 +138,11 @@ func (r *Reconciler) publish(ctx context.Context, members []corev1.Pod, job slur
 		}
 		updated.Spec.SchedulingGates = slices.DeleteFunc(updated.Spec.SchedulingGates, func(g corev1.PodSchedulingGate) bool { return g.Name == wellknown.SchedulingGateRegistration })
 		if !reflect.DeepEqual(&member, updated) {
-			errs = append(errs, client.IgnoreNotFound(r.Patch(ctx, updated, client.StrategicMergeFrom(&member, client.MergeFromWithOptimisticLock{}))))
+			err := r.Patch(ctx, updated, client.StrategicMergeFrom(&member, client.MergeFromWithOptimisticLock{}))
+			if err == nil {
+				workloadtrace.Emit(&member, "registration-published", "jobID", job.JobId)
+			}
+			errs = append(errs, client.IgnoreNotFound(err))
 		}
 	}
 	return errors.Join(errs...)
