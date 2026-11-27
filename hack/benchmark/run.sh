@@ -65,19 +65,38 @@ run_workflow() {
 	exec "$KNAVIGATOR" "${args[@]}" "$@"
 }
 report_progress() {
-	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json" || return
-	kube get pods -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/pods-live.json" || return
+	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json.tmp" || return
+	mv "$artifacts/jobs-live.json.tmp" "$artifacts/jobs-live.json" || return
+	kube get pods -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/pods-live.json.tmp" || return
+	mv "$artifacts/pods-live.json.tmp" "$artifacts/pods-live.json" || return
 	jq -n --argjson elapsed "$((SECONDS - started))" --slurpfile jobs "$artifacts/jobs-live.json" \
 		--slurpfile pods "$artifacts/pods-live.json" --slurpfile fleet "$artifacts/fleet.json" '
   def counts: {waiting: map(select(.state == "waiting")) | length,
-   active: map(select(.state == "active")) | length, completed: map(select(.state == "completed")) | length};
+   active: map(select(.state == "active")) | length, failed: map(select(.state == "failed")) | length,
+   completed: map(select(.state == "completed")) | length};
   def gpus: [.[] | .spec.containers[].resources.requests |
    (.["nvidia.com/gpu"] // 0 | tonumber) + (.["deviceclass.resource.kubernetes.io/gpu.nvidia.com"] // 0 | tonumber)] | add // 0;
-  [$pods[0].items[] | select((.spec.nodeName // "") != "") | .metadata.ownerReferences[] | select(.kind == "Job") | .uid] |
-   group_by(.) | map({key: .[0], value: length}) | from_entries as $bound |
+  # Indexed Jobs can retain multiple attempts for an index. Union observed placements
+  # with completedIndexes, which also covers succeeded pods that have been removed.
+  def placed($pods):
+   if .spec.completionMode == "Indexed" then
+    [((.status.completedIndexes // "") | split(",")[] | select(length > 0) |
+      split("-") | map(tonumber) | range(.[0]; .[-1] + 1) | tostring),
+     ($pods[].index // empty)] | unique | length
+   else
+    ($pods | map(select(.succeeded)) | length) as $succeeded |
+    ($pods | length) - $succeeded + ([$succeeded, (.status.succeeded // 0)] | max)
+   end;
+  [$pods[0].items[] | select((.spec.nodeName // "") != "" and .status.phase != "Failed") |
+   select(.metadata.deletionTimestamp == null or .status.phase == "Succeeded") |
+   . as $pod | .metadata.ownerReferences[]? | select(.kind == "Job") |
+   {job: .uid, index: $pod.metadata.annotations["batch.kubernetes.io/job-completion-index"],
+    succeeded: ($pod.status.phase == "Succeeded")}] |
+   group_by(.job) | map({key: .[0].job, value: .}) | from_entries as $bound |
   [$jobs[0].items[] | (.spec.completions // 1) as $size | {size: $size, state:
-   (if (.status.succeeded // 0) >= $size then "completed"
-    elif ($bound[.metadata.uid] // 0) >= $size then "active" else "waiting" end)}] as $jobs |
+   (if any(.status.conditions[]?; (.type == "Failed" or .type == "FailureTarget") and .status == "True") then "failed"
+    elif (.status.succeeded // 0) >= $size then "completed"
+    elif placed($bound[.metadata.uid] // []) >= $size then "active" else "waiting" end)}] as $jobs |
   [$pods[0].items[] | select((.spec.nodeName // "") != "" and .status.phase != "Succeeded" and .status.phase != "Failed")] as $occupied |
   ([$fleet[0].items[].status.allocatable["nvidia.com/gpu"] | tonumber] | add) as $capacity |
   ($jobs | counts) + {elapsed_seconds: $elapsed, submitted: ($jobs | length),
@@ -86,10 +105,11 @@ report_progress() {
    running_gpus: ([$occupied[] | select(.status.phase == "Running")] | gpus),
    busy_nodes: ([$occupied[].spec.nodeName] | unique | length), total_nodes: ($fleet[0].items | length),
    jobs_by_size: ($jobs | group_by(.size) | map({size: .[0].size} + counts))}
- ' >"$artifacts/progress.json" || return
-	jq -r '"Benchmark progress: elapsed=\(.elapsed_seconds)s submitted=\(.submitted) waiting=\(.waiting) active=\(.active) completed=\(.completed)",
+ ' >"$artifacts/progress.json.tmp" || return
+	mv "$artifacts/progress.json.tmp" "$artifacts/progress.json" || return
+	jq -r '"Benchmark progress: elapsed=\(.elapsed_seconds)s submitted=\(.submitted) waiting=\(.waiting) active=\(.active) completed=\(.completed) failed=\(.failed)",
   "  GPU occupancy: \(.occupied_gpus)/\(.total_gpus) (\(.gpu_occupancy_percent)%); running requests=\(.running_gpus); nodes busy=\(.busy_nodes)/\(.total_nodes)",
-  (.jobs_by_size[] | "  \(.size)-pod jobs: waiting=\(.waiting) active=\(.active) completed=\(.completed)")
+  (.jobs_by_size[] | "  \(.size)-pod jobs: waiting=\(.waiting) active=\(.active) completed=\(.completed) failed=\(.failed)")
  ' "$artifacts/progress.json" | tee -a "$artifacts/progress.log"
 }
 report_progress_best_effort() {
@@ -104,6 +124,7 @@ report_progress_best_effort() {
 		fi
 	done
 	echo 'warning: skipping progress report after three failed attempts' >&2
+	return 1
 }
 wait_idle() {
 	local deadline=$((SECONDS + ${1:-1200}))
@@ -122,6 +143,7 @@ wait_idle() {
 	return 1
 }
 diagnostics() {
+	kube get jobs -n "$namespace" -o json >"$artifacts/jobs-final.json" || true
 	kube get pods -n "$namespace" -o json >"$artifacts/pods-final.json" || true
 	kube get events -n "$namespace" -o json >"$artifacts/events-final.json" || true
 	slurm scontrol show jobs --json=v0.0.44 >"$artifacts/slurm-jobs.json" || true
@@ -160,6 +182,12 @@ finish() {
 			"Simulated GPU utilization: \(.gpu_utilization * 100 | decimal)%",
 			"Job wait (wall): mean \(.job_wait_sec.mean / $speedup | decimal)s; p95 \(.job_wait_sec.p95 / $speedup | decimal)s; max \(.job_wait_sec.max / $speedup | decimal)s"
 		' "$artifacts/results.json" | tee "$artifacts/summary.txt" || status=1
+	elif [[ -s "$artifacts/progress.json" ]]; then
+		jq -r --argjson status "$status" '
+			"Benchmark result: \(if $status == 0 then "PASS" else "FAIL" end)",
+			"Latest workload snapshot: \(.elapsed_seconds)s; submitted: \(.submitted)",
+			"Jobs: completed=\(.completed) failed=\(.failed) active=\(.active) waiting=\(.waiting)"
+		' "$artifacts/progress.json" | tee "$artifacts/summary.txt" || status=1
 	fi
 	jq -n --argjson status "$status" '{exit_code: $status, passed: ($status == 0)}' >"$artifacts/run-result.json"
 	echo "Benchmark exit status: $status; artifacts: $artifacts"
@@ -221,18 +249,22 @@ next_report=$SECONDS
 while kill -0 "$knavigator_pid" 2>/dev/null; do
 	if ((SECONDS >= next_report)); then
 		next_report=$((SECONDS + 60))
-		report_progress_best_effort
+		if report_progress_best_effort && jq -e '.failed > 0' "$artifacts/progress.json" >/dev/null; then
+			echo 'FAIL: benchmark workloads failed' >&2
+			exit 1
+		fi
 	fi
 	sleep 1
 done
 wait "$knavigator_pid"
 knavigator_pid=""
-report_progress_best_effort
+report_progress_best_effort || true
 jq -e '([.jobs_by_gang_size[].complete] | add) == .jobs' "$artifacts/results.json"
 # Pod observations can finish before the Job controller records its outcome.
 deadline=$((SECONDS + 60))
 while true; do
-	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json"
+	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json.tmp"
+	mv "$artifacts/jobs-live.json.tmp" "$artifacts/jobs-live.json"
 	if jq -e 'any(.items[].status.conditions[]?; (.type == "Failed" or .type == "FailureTarget") and .status == "True")' "$artifacts/jobs-live.json" >/dev/null; then
 		jq -r '.items[] | select(any(.status.conditions[]?; (.type == "Failed" or .type == "FailureTarget") and .status == "True")) | "FAIL: Job \(.metadata.name) failed"' "$artifacts/jobs-live.json" >&2
 		exit 1
