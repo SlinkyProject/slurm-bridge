@@ -43,6 +43,9 @@ func NewPodIndex(slurmClient client.Client, jobInformer client.InformerCache) (*
 	if err := jobInformer.AddIndex(LegacyPodJobIndex, jobLegacyPodKeys); err != nil {
 		return nil, fmt.Errorf("register legacy Slurm Pod index: %w", err)
 	}
+	if err := jobInformer.AddIndex(allocationConflictIndex, allocationConflictKeys); err != nil {
+		return nil, fmt.Errorf("register Slurm allocation conflict index: %w", err)
+	}
 	return &PodIndex{Client: slurmClient, jobInformer: jobInformer}, nil
 }
 
