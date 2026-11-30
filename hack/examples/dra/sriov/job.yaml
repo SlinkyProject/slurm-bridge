@@ -7,10 +7,11 @@ kind: Job
 metadata:
   name: job-sriov
   namespace: slurm-bridge
-  annotations:
-    slurmjob.slinky.slurm.net/job-name: job-sriov
 spec:
   template:
+    metadata:
+      annotations:
+        slurmjob.slinky.slurm.net/job-name: job-sriov
     spec:
       schedulerName: slurm-bridge-scheduler
       restartPolicy: Never
