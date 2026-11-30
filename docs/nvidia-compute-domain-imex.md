@@ -289,13 +289,13 @@ kind: Job
 metadata:
   name: imex-demo
   namespace: slurm-bridge
-  # Slurm job annotations on the Job, not spec.template.metadata
-  annotations:
-    slurmjob.slinky.slurm.net/constraints: nvlink-ab
 spec:
   completions: 2
   parallelism: 2
   template:
+    metadata:
+      annotations:
+        slurmjob.slinky.slurm.net/constraints: nvlink-ab
     spec:
       schedulerName: slurm-bridge-scheduler
       restartPolicy: Never
