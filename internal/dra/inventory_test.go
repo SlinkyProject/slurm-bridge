@@ -108,8 +108,7 @@ func TestBuildNodeInventory(t *testing.T) {
 	t.Run("orders more than ten devices by device name string", func(t *testing.T) {
 		// External nodes take Slurm GRES indexes from this order, so index 2 is
 		// gpu-10, not gpu-2. Hybrid nodes take indexes from gres.conf instead and
-		// must list devices in this same order; see the TODO in
-		// sortedProfileInventories.
+		// must list devices in this same order or set the profile's OrderBy.
 		const gpus = 12
 		names := make([]string, 0, gpus)
 		for i := range gpus {
@@ -556,4 +555,111 @@ func TestBuildNodeInventory(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestBuildNodeInventoryOrderBy(t *testing.T) {
+	const busID = "resource.kubernetes.io/pciBusID"
+	registry, err := NewRegistry([]DeviceProfile{{
+		Name:     "gpu.example.com",
+		Driver:   "gpu.example.com",
+		Selector: `device.driver == 'gpu.example.com'`,
+		Backend:  IndexedGRESBackend{GRESName: "gpu", OrderBy: busID},
+	}})
+	if err != nil {
+		t.Fatalf("NewRegistry() error = %v", err)
+	}
+	stringAttribute := func(value string) map[resourcev1.QualifiedName]resourcev1.DeviceAttribute {
+		return map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{busID: {StringValue: new(value)}}
+	}
+	build := func(devices ...resourcev1.Device) (NodeInventory, error) {
+		slice := resourcev1.ResourceSlice{
+			Spec: resourcev1.ResourceSliceSpec{
+				NodeName: new("node-a"),
+				Driver:   "gpu.example.com",
+				Pool:     resourcev1.ResourcePool{Name: "node-a", Generation: 1, ResourceSliceCount: 1},
+				Devices:  devices,
+			},
+		}
+		return BuildNodeInventory(t.Context(), registry, nodeForTest("node-a"), []resourcev1.ResourceSlice{slice})
+	}
+
+	t.Run("orders devices by the uppercased attribute instead of the name", func(t *testing.T) {
+		// As raw strings "0000:0B" sorts before "0000:0a"; uppercased it must not.
+		got, err := build(
+			resourcev1.Device{Name: "gpu-0", Attributes: stringAttribute("0000:4a:00.0")},
+			resourcev1.Device{Name: "gpu-1", Attributes: stringAttribute("0000:0B:00.0")},
+			resourcev1.Device{Name: "gpu-2", Attributes: stringAttribute("0000:0a:00.0")},
+		)
+		if err != nil {
+			t.Fatalf("BuildNodeInventory() error = %v", err)
+		}
+		if len(got.Profiles) != 1 {
+			t.Fatalf("BuildNodeInventory() profiles = %#v, want one profile", got.Profiles)
+		}
+		var gotOrder []string
+		for _, device := range got.Profiles[0].Devices {
+			gotOrder = append(gotOrder, device.Device.String())
+		}
+		if want := []string{"gpu-2", "gpu-1", "gpu-0"}; !reflect.DeepEqual(gotOrder, want) {
+			t.Errorf("BuildNodeInventory() device order = %v, want %v", gotOrder, want)
+		}
+	})
+
+	t.Run("carries the attribute into the GRES inventory", func(t *testing.T) {
+		got, err := build(resourcev1.Device{Name: "gpu-0", Attributes: stringAttribute("0000:0a:00.0")})
+		if err != nil {
+			t.Fatalf("BuildNodeInventory() error = %v", err)
+		}
+		gres, err := got.GRES()
+		if err != nil {
+			t.Fatalf("NodeInventory.GRES() error = %v", err)
+		}
+		if len(gres) != 1 || gres[0].OrderBy != busID {
+			t.Errorf("NodeInventory.GRES() = %#v, want one inventory ordered by %q", gres, busID)
+		}
+	})
+
+	rejected := []struct {
+		name    string
+		devices []resourcev1.Device
+		wantErr []string
+	}{
+		{
+			name: "device without the attribute",
+			devices: []resourcev1.Device{
+				{Name: "gpu-0", Attributes: stringAttribute("0000:0a:00.0")},
+				{Name: "gpu-1"},
+			},
+			wantErr: []string{"gpu-1", busID, "gpu.example.com"},
+		},
+		{
+			name: "attribute which is not a string",
+			devices: []resourcev1.Device{{
+				Name:       "gpu-0",
+				Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{busID: {IntValue: new(int64(10))}},
+			}},
+			wantErr: []string{"gpu-0", busID, "string"},
+		},
+		{
+			name: "two devices with the same value in different case",
+			devices: []resourcev1.Device{
+				{Name: "gpu-0", Attributes: stringAttribute("0000:0a:00.0")},
+				{Name: "gpu-1", Attributes: stringAttribute("0000:0A:00.0")},
+			},
+			wantErr: []string{"gpu-0", "gpu-1", busID},
+		},
+	}
+	for _, tt := range rejected {
+		t.Run("rejects "+tt.name, func(t *testing.T) {
+			_, err := build(tt.devices...)
+			if err == nil {
+				t.Fatal("BuildNodeInventory() error = nil, want an ordering error")
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("BuildNodeInventory() error = %q, want it to mention %q", err, want)
+				}
+			}
+		})
+	}
 }

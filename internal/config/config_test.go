@@ -374,3 +374,45 @@ func TestConfig_EffectiveClientQPSBurst(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigDRARegistryOrderBy(t *testing.T) {
+	cfg, err := Unmarshal([]byte(`
+deviceProfiles:
+  - name: gpu.example.com
+    driver: gpu.example.com
+    selector: device.driver == 'gpu.example.com'
+    backend:
+      type: indexed-gres
+      gresName: gpu
+      orderBy: resource.kubernetes.io/pciBusID
+`))
+	if err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	registry, err := cfg.DRARegistry()
+	if err != nil {
+		t.Fatalf("Config.DRARegistry() error = %v", err)
+	}
+	profile, ok := registry.LookupByName("gpu.example.com")
+	if !ok {
+		t.Fatal("Config.DRARegistry() omitted the configured profile")
+	}
+	want := dra.IndexedGRESBackend{GRESName: "gpu", OrderBy: "resource.kubernetes.io/pciBusID"}
+	if profile.Backend != want {
+		t.Errorf("configured backend = %#v, want %#v", profile.Backend, want)
+	}
+}
+
+func TestConfigDRARegistryRejectsOrderByOnCoreBitmap(t *testing.T) {
+	cfg := &Config{DeviceProfiles: []DeviceProfileConfig{{
+		Name:     "custom-cpu",
+		Driver:   "cpu.example.com",
+		Selector: `device.driver == 'cpu.example.com'`,
+		Backend:  DeviceProfileBackendConfig{Type: "core-bitmap", OrderBy: "uuid"},
+	}}}
+
+	_, err := cfg.DRARegistry()
+	if err == nil || !strings.Contains(err.Error(), "orderBy") || !strings.Contains(err.Error(), "custom-cpu") {
+		t.Fatalf("Config.DRARegistry() error = %v, want an orderBy error naming the profile", err)
+	}
+}
