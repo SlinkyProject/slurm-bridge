@@ -176,14 +176,15 @@ kind: Job
 metadata:
   name: job-sleep-single
   namespace: slurm-bridge
-  annotations:
-    slurmjob.slinky.slurm.net/job-name: job-sleep-single
-    slurmjob.slinky.slurm.net/account: schedmd
-    slurmjob.slinky.slurm.net/partition: debug
 spec:
   completions: 1
   parallelism: 1
   template:
+    metadata:
+      annotations:
+        slurmjob.slinky.slurm.net/job-name: job-sleep-single
+        slurmjob.slinky.slurm.net/account: schedmd
+        slurmjob.slinky.slurm.net/partition: debug
     spec:
       schedulerName: slurm-bridge-scheduler
       containers:

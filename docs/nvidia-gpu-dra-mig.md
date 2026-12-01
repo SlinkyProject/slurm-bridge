@@ -126,6 +126,9 @@ The chart creates the `gpu.nvidia.com`, `mig.nvidia.com`, and
 `vfio.gpu.nvidia.com` DeviceClasses. `vfio.gpu.nvidia.com` has no matching
 device profile, so the admission controller rejects Pods that request it.
 
+To enable `resources.computeDomains` for IMEX across NVLink-connected nodes, see
+[NVIDIA ComputeDomains and IMEX with DRA](nvidia-compute-domain-imex.md).
+
 ## Verify the Device Inventory
 
 List the devices published for a GPU worker:
@@ -359,13 +362,13 @@ kind: Job
 metadata:
   name: cuda-mig
   namespace: slurm-bridge
-  # Slurm job annotations on the Job, not spec.template.metadata
-  annotations:
-    slurmjob.slinky.slurm.net/exclusive: "false"
 spec:
   completions: 2
   parallelism: 2
   template:
+    metadata:
+      annotations:
+        slurmjob.slinky.slurm.net/exclusive: "false"
     spec:
       schedulerName: slurm-bridge-scheduler
       restartPolicy: Never

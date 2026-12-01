@@ -68,8 +68,11 @@ upgrading the controller, following the
 [upstream upgrade instructions](https://lws.sigs.k8s.io/docs/installation/#upgrade-by-helm).
 
 > [!NOTE]
-> Topology-aware placement is not supported yet, so some features of
-> LeaderWorkerSet may not behave as expected.
+> Slurm places each replica group like any other job, so a Slurm
+> [topology](config.md#topology), such as `topology/block`, applies to each
+> group. Kubernetes affinity-based placement is not supported, including the LWS
+> `exclusive-topology` annotation, which works through pod affinity. Admission
+> [rejects](admission.md#unsupported-scheduling-requests) such Pods by default.
 
 See [Workloads](workload.md) for shared scheduler and resource configuration.
 

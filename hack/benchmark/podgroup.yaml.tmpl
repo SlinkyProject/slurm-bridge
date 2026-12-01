@@ -9,11 +9,6 @@ metadata:
   namespace: '{{.namespace}}'
   labels:
     app.kubernetes.io/managed-by: knavigator
-  annotations:
-    slurmjob.slinky.slurm.net/exclusive: '{{.exclusive}}'
-    slurmjob.slinky.slurm.net/account: '{{.account}}'
-    slurmjob.slinky.slurm.net/timelimit: '{{.timeLimitMinutes}}'
-    slurmjob.slinky.slurm.net/priority: '{{.priority}}'
 spec:
   schedulingPolicy:
     gang:

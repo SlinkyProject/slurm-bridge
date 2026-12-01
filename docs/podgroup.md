@@ -84,9 +84,6 @@ apiVersion: scheduling.k8s.io/v1beta1
 kind: Workload
 metadata:
   name: training-workload
-  annotations:
-    slurmjob.slinky.slurm.net/job-name: training-job
-    slurmjob.slinky.slurm.net/timelimit: "5"
 spec:
   controllerRef:
     apiGroup: batch
@@ -116,6 +113,10 @@ metadata:
   name: training-job
 spec:
   template:
+    metadata:
+      annotations:
+        slurmjob.slinky.slurm.net/job-name: training-job
+        slurmjob.slinky.slurm.net/timelimit: "5"
     spec:
       schedulerName: slurm-bridge-scheduler
       schedulingGroup:
@@ -143,28 +144,26 @@ use this 1.36 form.
 Ref: [Workload API][workload-api]
 
 To override Slurm submission parameters, add optional
-`slurmjob.slinky.slurm.net/*` annotations on the **Workload**, selected
-controller (**Job** or **JobSet**), or runtime **PodGroup**. On conflict,
-**Workload** > **PodGroup** > **selected controller**. Without them, the Slurm
-job name for a Gang policy defaults to the **PodGroup object name** (not the
-Workload name); Basic policies retain the normal workload's naming behavior. The
-partition defaults to the scheduler configuration. See
-[Annotations](workload.md#annotations) for the full key list.
+`slurmjob.slinky.slurm.net/*` annotations to the Pod template of the selected
+controller (**Job** or **JobSet**). Pods in one gang must carry matching
+annotations. Without them, the Slurm job name for a Gang policy defaults to the
+**PodGroup object name** (not the Workload name); Basic policies retain the
+normal workload's naming behavior. The partition defaults to the scheduler
+configuration. See [Annotations](workload.md#annotations) for the full key list.
 
-If multiple layers set `slurmjob.slinky.slurm.net/job-name`, annotations are
-applied **selected controller -> PodGroup -> Workload**, so the Workload wins.
-In the example above, the PodGroup is named `training-job-workers` but the
-Workload sets `slurmjob.slinky.slurm.net/job-name: training-job`, so Slurm
-receives **`training-job`**. A PodGroup can override a `job-name` set on its
-selected controller, but cannot override its Workload. For per-gang names, omit
-`job-name` from the Workload and set it on each **PodGroup** instead.
+In the example above, the PodGroup is named `training-job-workers` but the Job's
+Pod template sets `slurmjob.slinky.slurm.net/job-name: training-job`, so Slurm
+receives **`training-job`**. For per-gang names, give each gang's Pod template
+its own `job-name`.
+
+Annotations on the Workload, runtime PodGroup, or selected controller metadata
+are deprecated. They still apply as defaults, in the order **selected controller
+-> PodGroup -> Workload**, and Pod annotations override all of them; see
+[Resolution rules](workload.md#resolution-rules). Move them to the Pod template.
 
 A Workload may define several `podGroupTemplates`, each producing a runtime
-PodGroup. Workload-level identifiers such as `job-name` then apply to **every**
-PodGroup under that Workload. Each gang still submits a separate Slurm external
-job (distinct job ID on the pods), but all share the same Slurm job **name** in
-`squeue`. Use the Workload for **shared** parameters (partition, account, QOS,
-time limit) and **PodGroup** for per-gang identifiers.
+PodGroup. Each gang submits a separate Slurm external job, with a distinct job
+ID on its Pods.
 
 ## Upgrading from Kubernetes 1.36 to 1.37
 
