@@ -363,8 +363,8 @@ sacctmgr add user alice account=research
 `GrpTRES` limits what the account's running jobs can hold at one time. See
 [Slurm resource limits][slurm-resource-limits] for the other limits.
 Slurm-bridge does not create users or accounts; create them with `sacctmgr`, for
-example from the [IDP connection script](#idp-connection-script). Each user must
-also exist on the Slurm controller.
+example from the [IDP connection script](#idp-connection-script). Each user name
+must also resolve on the slurmrestd and slurmctld hosts.
 
 Set the tenant's identity on its Pods:
 
@@ -390,7 +390,8 @@ How much a Pod counts against a limit depends on the
 - **Exclusive (default):** Slurm allocates the whole node to the Pod. All of the
   node's CPUs and GPUs count against the limit, whatever the Pod requests.
 - **Non-exclusive (`exclusive: "false"`):** the Pod shares its node. Only the
-  Pod's CPU, memory, and GPU requests count.
+  Pod's own CPU, memory, and GPUs count. Slurm-bridge uses the larger of the
+  request and the limit, rounded up to whole CPUs.
 
 For example, on nodes with four GPUs, an account with `GrpTRES=gres/gpu=8` can
 run two exclusive Pods, or eight non-exclusive Pods that request one GPU each.
@@ -403,15 +404,15 @@ workload counts the same way.
   the partition's default memory, which does not match what the Pod can use. Add
   a `LimitRange` to tenant namespaces to set default requests.
 
-- **The `cpu-per-task` and `mem-per-node` annotations replace the Pod's
+- **The `cpu-per-task`, `mem-per-node`, and `gres` annotations replace the Pod's
   requests** in the Slurm job. Prevent tenants from setting them with an
   admission policy.
 
-- **Slurm only counts Pods that Slurm-bridge schedules.** A Pod that uses
-  another scheduler, or a Pod outside the managed namespaces that tolerates the
-  `slinky.slurm.net/managed-node` taint, can run on a bridged node without
-  counting against any limit. Restrict that toleration with an admission policy,
-  or add a Kubernetes `ResourceQuota`.
+- **Slurm only counts Pods that Slurm-bridge schedules.** Any other Pod that
+  tolerates the `slinky.slurm.net/managed-node` taint can run on a bridged node
+  without counting against any limit. This includes Pods in managed namespaces
+  that name another scheduler. Restrict that toleration with an admission
+  policy, or add a Kubernetes `ResourceQuota`.
 
 - **The Pod does not show which limit blocks it.** Read the reason from Slurm
   with the job ID in the Pod's `scheduler.slinky.slurm.net/slurm-jobid` label:
