@@ -188,6 +188,16 @@ func TestNewRegistryRejectsInvalidConfiguredProfiles(t *testing.T) {
 			profile.Backend = IndexedGRESBackend{GRESName: strings.Repeat("a", indexedGRESNameMaxLength()+1)}
 			return profile
 		}(), wantErr: "maximum length"},
+		{name: "malformed orderBy attribute", profile: func() DeviceProfile {
+			profile := valid
+			profile.Backend = IndexedGRESBackend{GRESName: "gpu", OrderBy: "pci bus"}
+			return profile
+		}(), wantErr: "invalid orderBy attribute"},
+		{name: "orderBy attribute with an invalid domain", profile: func() DeviceProfile {
+			profile := valid
+			profile.Backend = IndexedGRESBackend{GRESName: "gpu", OrderBy: "Not_A_Domain/pciBusID"}
+			return profile
+		}(), wantErr: "invalid orderBy attribute"},
 		{name: "unsupported backend", profile: func() DeviceProfile {
 			profile := valid
 			profile.Backend = unsupportedBackend{}
@@ -501,4 +511,24 @@ func registryWithExampleGPU() *Registry {
 		panic(err)
 	}
 	return registry
+}
+
+func TestNewRegistryAcceptsOrderByAttributes(t *testing.T) {
+	for _, orderBy := range []string{"uuid", "resource.kubernetes.io/pciBusID"} {
+		t.Run(orderBy, func(t *testing.T) {
+			registry, err := NewRegistry([]DeviceProfile{{
+				Name:     "gpu.example.com",
+				Driver:   "gpu.example.com",
+				Selector: `device.driver == 'gpu.example.com'`,
+				Backend:  IndexedGRESBackend{GRESName: "gpu", OrderBy: orderBy},
+			}})
+			if err != nil {
+				t.Fatalf("NewRegistry() error = %v", err)
+			}
+			profile, _ := registry.LookupByName("gpu.example.com")
+			if got := profile.Backend.(IndexedGRESBackend).OrderBy; got != orderBy {
+				t.Errorf("registered profile OrderBy = %q, want %q", got, orderBy)
+			}
+		})
+	}
 }

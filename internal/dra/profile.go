@@ -42,6 +42,10 @@ func (CoreBitmapBackend) String() string {
 // GRES.
 type IndexedGRESBackend struct {
 	GRESName string
+	// OrderBy optionally names the string device attribute, as published in
+	// the ResourceSlice, whose value orders devices into Slurm GRES indexes.
+	// Devices are ordered by name when it is empty.
+	OrderBy string
 }
 
 // String returns the stable name of the backend.
@@ -57,6 +61,13 @@ type DeviceProfile struct {
 	Driver   string
 	Selector string
 	Backend  Backend
+}
+
+// OrderBy returns the device attribute which orders the profile's devices into
+// Slurm GRES indexes, or "" when they are ordered by name.
+func (p DeviceProfile) OrderBy() string {
+	backend, _ := p.Backend.(IndexedGRESBackend)
+	return backend.OrderBy
 }
 
 // UsesCoreBitmap reports whether Slurm allocates the profile through its CPU

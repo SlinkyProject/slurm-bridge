@@ -2173,3 +2173,115 @@ func Test_realSlurmControl_AddNode_marksExistingExternalNode(t *testing.T) {
 		})
 	}
 }
+
+func Test_validateHybridNodeGRES_orderedProfileMustOwnGRESName(t *testing.T) {
+	device := func(name string) dra.DeviceIdentity {
+		return structured.MakeDeviceID("gpu.example.com", "node-a", name)
+	}
+	ordered := dra.GRESInventory{
+		GRES:    dra.GRES{Name: "gpu", Type: "gpu-a"},
+		Devices: []dra.DeviceIdentity{device("gpu-0"), device("gpu-1")},
+		OrderBy: "resource.kubernetes.io/pciBusID",
+	}
+	unordered := ordered
+	unordered.OrderBy = ""
+
+	tests := []struct {
+		name      string
+		inventory dra.GRESInventory
+		current   string
+		wantErr   []string
+	}{
+		{
+			name:      "ordered profile is the only type under its GRES name",
+			inventory: ordered,
+			current:   "gpu:gpu-a:2(S:0),nic:dranet0:1",
+		},
+		{
+			name:      "ordered profile shares its GRES name with another type",
+			inventory: ordered,
+			current:   "gpu:gpu-a:2,gpu:gpu-b:4,nic:dranet0:1",
+			wantErr:   []string{"test-node", "gpu-a", "gpu:gpu-b:4", "resource.kubernetes.io/pciBusID"},
+		},
+		{
+			name:      "ordered profile shares its GRES name with untyped devices",
+			inventory: ordered,
+			current:   "gpu:gpu-a:2,gpu:1",
+			wantErr:   []string{"gpu-a", "gpu:1"},
+		},
+		{
+			name:      "profile without orderBy may share its GRES name",
+			inventory: unordered,
+			current:   "gpu:gpu-a:2,gpu:gpu-b:4",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config, err := buildNodeGRESConfig([]dra.GRESInventory{tt.inventory}, nil)
+			if err != nil {
+				t.Fatalf("buildNodeGRESConfig() error = %v", err)
+			}
+			err = validateHybridNodeGRES("test-node", tt.current, config)
+			if len(tt.wantErr) == 0 {
+				if err != nil {
+					t.Fatalf("validateHybridNodeGRES() error = %v, want nil", err)
+				}
+				return
+			}
+			var shared *SharedGRESIndexSpaceError
+			if !errors.As(err, &shared) {
+				t.Fatalf("validateHybridNodeGRES() error = %v (%T), want *SharedGRESIndexSpaceError", err, err)
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("validateHybridNodeGRES() error = %q, want it to mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func Test_realSlurmControl_UpdateHybridNode_rejectsOrderedProfileSharingGRESName(t *testing.T) {
+	var updates []api.V0044UpdateNodeMsg
+	f := interceptor.Funcs{
+		Update: func(_ context.Context, _ object.Object, req any, _ ...slurmclient.UpdateOption) error {
+			updates = append(updates, req.(api.V0044UpdateNodeMsg))
+			return nil
+		},
+	}
+	slurmNode := &api.V0044Node{
+		Name:           ptr.To("test-node"),
+		Gres:           ptr.To("gpu:gpu-a:1,gpu:gpu-b:1"),
+		Features:       ptr.To(api.V0044CsvString{wellknown.SlurmFeatureGRESCompatible}),
+		ActiveFeatures: ptr.To(api.V0044CsvString{wellknown.SlurmFeatureGRESCompatible}),
+	}
+	r := &realSlurmControl{Client: fake.NewClientBuilder().WithObjects(slurmNode).WithInterceptorFuncs(f).Build()}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "test-node"}}
+	inventory := []dra.GRESInventory{{
+		GRES:    dra.GRES{Name: "gpu", Type: "gpu-a"},
+		Devices: []dra.DeviceIdentity{structured.MakeDeviceID("gpu.example.com", "node-a", "gpu-0")},
+		OrderBy: "resource.kubernetes.io/pciBusID",
+	}}
+
+	err := r.UpdateHybridNode(context.Background(), node, nil, inventory)
+	var shared *SharedGRESIndexSpaceError
+	if !errors.As(err, &shared) {
+		t.Fatalf("UpdateHybridNode() error = %v (%T), want *SharedGRESIndexSpaceError", err, err)
+	}
+	// Only the compatibility feature is removed; the index mapping in Extra
+	// must not be written for a node whose order cannot be established.
+	for _, update := range updates {
+		if update.Extra != nil {
+			t.Errorf("UpdateHybridNode() wrote Extra %q for a rejected node", *update.Extra)
+		}
+	}
+	if len(updates) != 2 {
+		t.Fatalf("UpdateHybridNode() updates = %d, want 2 removing the compatibility feature: %#v", len(updates), updates)
+	}
+	if updates[0].FeaturesAct == nil || len(*updates[0].FeaturesAct) != 0 {
+		t.Errorf("first update active features = %v, want none", updates[0].FeaturesAct)
+	}
+	if updates[1].Features == nil || len(*updates[1].Features) != 0 {
+		t.Errorf("second update available features = %v, want none", updates[1].Features)
+	}
+}

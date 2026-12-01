@@ -108,9 +108,12 @@ provide matching `Name`, `Type`, and `Count` values. Other GRES entries are
 allowed and remain available to native Slurm workloads. If the DRA-managed
 entries do not match, the controller sets the Kubernetes node's
 `SlinkySlurmGRESCompatible` condition to `False` with the required `gres.conf`
-inventory. It does not check device order or `Cores=`, which
-[NUMA alignment](workload.md#numa-alignment) also needs. This condition reports
-compatibility to administrators; Slurm node features control bridge-job
+inventory. It also sets the condition to `False` when a DeviceProfile with
+[`backend.orderBy`](workload.md#supported-dra-deviceclasses) shares its GRES
+name with other GRES on the node, because the bridge cannot tell how Slurm
+interleaves their indexes. It does not otherwise check device order or `Cores=`,
+which [NUMA alignment](workload.md#numa-alignment) also needs. This condition
+reports compatibility to administrators; Slurm node features control bridge-job
 placement.
 
 The controller adds the `slurm_bridge_gres_compatible` Slurm feature to every
