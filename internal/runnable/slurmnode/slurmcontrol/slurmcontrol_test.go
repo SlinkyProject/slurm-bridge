@@ -21,51 +21,6 @@ import (
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
 
-func Test_realSlurmControl_RefreshNodeCache(t *testing.T) {
-	tests := []struct {
-		name        string
-		slurmClient client.Client
-		wantErr     bool
-	}{
-		{
-			name:        "empty",
-			slurmClient: fake.NewFakeClient(),
-		},
-		{
-			name: "jobs",
-			slurmClient: fake.NewClientBuilder().
-				WithLists(&api.V0044NodeObjectList{
-					Items: []api.V0044Node{
-						{
-
-							Name: ptr.To("node-0"),
-						},
-						{
-
-							Name: ptr.To("node-1"),
-						},
-					},
-				}).
-				Build(),
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := NewControl(tt.slurmClient)
-			gotErr := r.RefreshNodeCache(context.Background())
-			if gotErr != nil {
-				if !tt.wantErr {
-					t.Errorf("RefreshNodeCache() failed: %v", gotErr)
-				}
-				return
-			}
-			if tt.wantErr {
-				t.Fatal("RefreshNodeCache() succeeded unexpectedly")
-			}
-		})
-	}
-}
-
 func Test_realSlurmControl_ListNodeNames(t *testing.T) {
 	ctx := context.Background()
 	type fields struct {

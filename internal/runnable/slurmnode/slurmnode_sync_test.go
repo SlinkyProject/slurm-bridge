@@ -5,8 +5,11 @@ package slurmnode
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,6 +23,7 @@ import (
 	slurmapi "github.com/SlinkyProject/slurm-client/api/v0044"
 	slurmclient "github.com/SlinkyProject/slurm-client/pkg/client"
 	slurmclientfake "github.com/SlinkyProject/slurm-client/pkg/client/fake"
+	slurminterceptor "github.com/SlinkyProject/slurm-client/pkg/client/interceptor"
 	slurmobject "github.com/SlinkyProject/slurm-client/pkg/object"
 
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
@@ -190,4 +194,79 @@ func TestSlurmNodeRunnable_SyncKeepsNodesMissingFromCache(t *testing.T) {
 			t.Errorf("Slurm node %q exists = %v, want %v (err %v)", name, exists, wantExists, err)
 		}
 	}
+}
+
+func TestSyncRechecksSlurmOwnershipBeforeRemoval(t *testing.T) {
+	const name = "orphan"
+	cached := slurmapi.V0044Node{
+		Name:    ptr.To(name),
+		State:   ptr.To([]slurmapi.V0044NodeState{slurmapi.V0044NodeStateEXTERNAL}),
+		Comment: ptr.To(wellknown.SlurmNodeComment),
+	}
+	for _, tt := range []struct {
+		name    string
+		state   slurmapi.V0044NodeState
+		comment string
+	}{
+		{"ownership marker removed", slurmapi.V0044NodeStateEXTERNAL, ""},
+		{"replaced by a slurmd node", slurmapi.V0044NodeStateIDLE, wellknown.SlurmNodeComment},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checked := false
+			slurm := slurmclientfake.NewClientBuilder().
+				WithLists(&slurmapi.V0044NodeObjectList{Items: []slurmapi.V0044Node{cached}}).
+				WithInterceptorFuncs(slurminterceptor.Funcs{
+					Get: func(_ context.Context, key slurmobject.ObjectKey, obj slurmobject.Object, opts ...slurmclient.GetOption) error {
+						if key != name || !(&slurmclient.GetOptions{}).ApplyOptions(opts).SkipCache {
+							t.Fatal("expected live check of the orphaned node")
+						}
+						checked = true
+						*obj.(*slurmapi.V0044Node) = slurmapi.V0044Node{
+							Name: ptr.To(name), State: ptr.To([]slurmapi.V0044NodeState{tt.state}), Comment: ptr.To(tt.comment),
+						}
+						return nil
+					},
+					Update: func(context.Context, slurmobject.Object, any, ...slurmclient.UpdateOption) error {
+						t.Fatal("drained node after ownership changed")
+						return nil
+					},
+					Delete: func(context.Context, slurmobject.Object, ...slurmclient.DeleteOption) error {
+						t.Fatal("deleted node after ownership changed")
+						return nil
+					},
+				}).Build()
+			kube := fake.NewFakeClient(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "existing"}})
+			r := NewRunnable(kube, kube, slurm, make(chan event.GenericEvent, 1))
+			if err := r.Sync(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !checked {
+				t.Fatal("cleanup did not check the candidate")
+			}
+		})
+	}
+}
+
+func TestStartRefreshesOnlyTheFirstSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 31*time.Second)
+		defer cancel()
+		var reads []slurmclient.ListOptions
+		slurm := slurmclientfake.NewClientBuilder().WithInterceptorFuncs(slurminterceptor.Funcs{
+			List: func(_ context.Context, _ slurmobject.ObjectList, opts ...slurmclient.ListOption) error {
+				reads = append(reads, *(&slurmclient.ListOptions{}).ApplyOptions(opts))
+				return nil
+			},
+		}).Build()
+		kube := fake.NewFakeClient()
+		r := NewRunnable(kube, kube, slurm, make(chan event.GenericEvent, 1))
+		go r.informer.Run(ctx.Done())
+		synctest.Wait()
+		if err := r.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if want := []slurmclient.ListOptions{{RefreshCache: true}, {}}; !slices.Equal(reads, want) {
+			t.Errorf("Slurm lists over two sweeps = %+v, want %+v", reads, want)
+		}
+	})
 }
