@@ -362,13 +362,13 @@ kind: Job
 metadata:
   name: cuda-mig
   namespace: slurm-bridge
-  # Slurm job annotations on the Job, not spec.template.metadata
-  annotations:
-    slurmjob.slinky.slurm.net/exclusive: "false"
 spec:
   completions: 2
   parallelism: 2
   template:
+    metadata:
+      annotations:
+        slurmjob.slinky.slurm.net/exclusive: "false"
     spec:
       schedulerName: slurm-bridge-scheduler
       restartPolicy: Never

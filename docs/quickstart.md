@@ -182,13 +182,13 @@ kind: Job
 metadata:
   name: job-sleep-single
   namespace: slurm-bridge
-  # slurm-bridge annotations on parent object
-  annotations:
-    slurmjob.slinky.slurm.net/job-name: job-sleep-single
 spec:
   completions: 1
   parallelism: 1
   template:
+    metadata:
+      annotations:
+        slurmjob.slinky.slurm.net/job-name: job-sleep-single
     spec:
       schedulerName: slurm-bridge-scheduler
       containers:
