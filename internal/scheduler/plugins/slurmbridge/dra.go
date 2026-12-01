@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,36 @@ import (
 	"github.com/SlinkyProject/slurm-bridge/internal/utils"
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
+
+// needsDeviceLayout also covers retries where a claim was allocated before its
+// status reached the Pod, and the DeviceClass alias has since changed.
+func (sb *SlurmBridge) needsDeviceLayout(ctx context.Context, pod *corev1.Pod) (bool, error) {
+	if pod.Status.ExtendedResourceClaimStatus != nil {
+		return true, nil
+	}
+	if !slices.ContainsFunc(pod.Spec.Containers, hasExtendedResource) &&
+		!slices.ContainsFunc(pod.Spec.InitContainers, hasExtendedResource) {
+		return false, nil
+	}
+	requests, err := sb.registry().ResolvePod(ctx, sb.Client, pod)
+	if err != nil || len(requests) > 0 {
+		return true, nil //nolint:nilerr // Claim recovery can succeed after DeviceClass resolution fails.
+	}
+	key := client.ObjectKey{Namespace: pod.Namespace, Name: allocationClaimName(pod)}
+	err = sb.Get(ctx, key, &resourcev1.ResourceClaim{})
+	return err == nil, client.IgnoreNotFound(err)
+}
+
+func hasExtendedResource(container corev1.Container) bool {
+	for _, resources := range []corev1.ResourceList{container.Resources.Requests, container.Resources.Limits} {
+		for name := range resources {
+			if strings.Contains(string(name), "/") {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // manageResourceClaim creates DRA ResourceClaims for Slurm GRES allocations
 // resolved through an indexed-GRES DeviceProfile or the legacy driver-specific

@@ -108,6 +108,7 @@ func TestCachedPlacementRequiresLiveConfirmation(t *testing.T) {
 		for _, operation := range []string{"cancel", "missing node", "bind"} {
 			t.Run(operation+"/"+tc.name, func(t *testing.T) {
 				pod := allocationPod("pod", 0, "10", "10")
+				pod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{ResourceClaimName: allocationClaimName(pod)}
 				pod.Annotations = map[string]string{wellknown.AnnotationExternalJobNode: "node1"}
 				node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node1"}}
 				control := &placementConfirmationControl{live: tc.job, err: tc.err}

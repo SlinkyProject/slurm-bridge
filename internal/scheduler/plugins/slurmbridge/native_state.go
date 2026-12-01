@@ -48,13 +48,16 @@ type nativeMember struct {
 }
 
 type nativeComponent struct {
-	prepared      bool
-	status        *fwk.Status
-	assignments   map[client.ObjectKey]string
-	slurmNodes    []string
-	resourceOnce  sync.Once
-	resources     map[string]*slurmcontrol.NodeResources
-	bindingStatus *fwk.Status
+	prepared       bool
+	status         *fwk.Status
+	assignments    map[client.ObjectKey]string
+	slurmNodes     []string
+	bindingOnce    sync.Once
+	bindingStatus  *fwk.Status
+	validatedNodes sets.Set[string]
+	resourceOnce   sync.Once
+	resourceErr    error
+	resources      map[string]*slurmcontrol.NodeResources
 }
 
 // Use the outermost scheduling attempt, while translation keeps independent
@@ -283,7 +286,7 @@ func nativeAssignments(pods []corev1.Pod, nodes sets.Set[string], snapshot fwk.N
 // Later members deliberately reuse that observation: neither this snapshot nor a
 // per-Pod GET makes Slurm cancellation atomic with Kubernetes binding. Retries
 // rebuild all state, and each member must still match its pinned identity/node.
-func (a *nativeAllocation) resourcesFor(ctx context.Context, control slurmcontrol.SlurmControlInterface, pod *corev1.Pod, node string) (*slurmcontrol.NodeResources, *fwk.Status) {
+func (a *nativeAllocation) validateBinding(ctx context.Context, control slurmcontrol.SlurmControlInterface, pod *corev1.Pod, node string) (*nativeComponent, *fwk.Status) {
 	member, found := a.members[client.ObjectKeyFromObject(pod)]
 	if !found || !sameNativeMember(member.pod, pod) {
 		return nil, fwk.NewStatus(fwk.Unschedulable, "Pod identity changed before gang binding")
@@ -297,7 +300,7 @@ func (a *nativeAllocation) resourcesFor(ctx context.Context, control slurmcontro
 		return nil, a.validationStatus
 	}
 	component := &a.components[member.component]
-	component.resourceOnce.Do(func() {
+	component.bindingOnce.Do(func() {
 		live, err := control.GetJob(ctx, pod)
 		if err != nil {
 			component.bindingStatus = fwk.AsStatus(err)
@@ -314,15 +317,27 @@ func (a *nativeAllocation) resourcesFor(ctx context.Context, control slurmcontro
 			component.bindingStatus = fwk.NewStatus(fwk.Unschedulable, "Slurm allocation no longer owns the gang's nodes")
 			return
 		}
-		component.resources, err = control.GetResourcesForNodes(ctx, pod, component.slurmNodes)
-		component.bindingStatus = fwk.AsStatus(err)
+		component.validatedNodes = sets.New(component.slurmNodes...)
 	})
 	if !component.bindingStatus.IsSuccess() {
 		return nil, component.bindingStatus
 	}
+	if !component.validatedNodes.Has(node) {
+		return nil, fwk.NewStatus(fwk.Unschedulable, "selected Slurm node differs from gang assignment")
+	}
+	return component, nil
+}
+
+func (component *nativeComponent) resourcesFor(ctx context.Context, control slurmcontrol.SlurmControlInterface, pod *corev1.Pod, node string) (*slurmcontrol.NodeResources, error) {
+	component.resourceOnce.Do(func() {
+		component.resources, component.resourceErr = control.GetResourcesForNodes(ctx, pod, component.slurmNodes)
+	})
+	if component.resourceErr != nil {
+		return nil, component.resourceErr
+	}
 	resources, found := component.resources[node]
 	if !found {
-		return nil, fwk.AsStatus(fmt.Errorf("slurm resource snapshot has no allocation for node %q", node))
+		return nil, fmt.Errorf("slurm resource snapshot has no allocation for node %q", node)
 	}
 	return resources, nil
 }

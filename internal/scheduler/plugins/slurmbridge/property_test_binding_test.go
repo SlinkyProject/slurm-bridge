@@ -306,6 +306,7 @@ func newBindingPropertyWorld(rt *rapid.T, count int32) *bindingPropertyWorld {
 	for i := range count {
 		pod := allocationPod(fmt.Sprintf("pod-%d", i), 0, "10", "")
 		pod.Spec.SchedulingGroup = &corev1.PodSchedulingGroup{PodGroupName: ptr.To("gang")}
+		pod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{ResourceClaimName: allocationClaimName(pod)}
 		w.pods = append(w.pods, pod)
 		nodes[i] = &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("node%d", i+1)}}
 		objects = append(objects, pod.DeepCopy(), nodes[i])
