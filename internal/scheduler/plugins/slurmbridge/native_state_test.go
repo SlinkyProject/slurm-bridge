@@ -120,7 +120,7 @@ func nativePodState(group fwk.PodGroupCycleState) *framework.CycleState {
 	return state
 }
 
-func TestNativeGangSharesPreparationAndBindingResources(t *testing.T) {
+func TestNativeGangSharesPreparationAndBindingValidation(t *testing.T) {
 	for _, version := range []string{slurmjobir.WorkloadAPIVersionV1Alpha2, slurmjobir.WorkloadAPIVersionV1Beta1} {
 		t.Run(version, func(t *testing.T) {
 			sb, control, pods, lists := nativeFixture(t, version)
@@ -178,7 +178,7 @@ func TestNativeGangSharesPreparationAndBindingResources(t *testing.T) {
 			}
 			snapshot := first.slurmJobIR.Components[0].Pods.DeepCopy()
 			// The framework detaches group state before concurrent binding. Retained
-			// member state must still share one component resource read.
+			// member state must still share one live component validation.
 			var binding sync.WaitGroup
 			for i, pod := range pods {
 				states[i].SetPodGroupSchedulingCycle(nil)
@@ -193,8 +193,8 @@ func TestNativeGangSharesPreparationAndBindingResources(t *testing.T) {
 				})
 			}
 			binding.Wait()
-			if control.resourceReads.Load() != 1 || control.liveReads.Load() != 1 || control.allocationReads.Load() != 2 {
-				t.Fatalf("resource reads=%d, live validation reads=%d; want 1, 1", control.resourceReads.Load(), control.liveReads.Load())
+			if control.resourceReads.Load() != 0 || control.liveReads.Load() != 1 || control.allocationReads.Load() != 2 {
+				t.Fatalf("resource reads=%d, live validation reads=%d; want 0, 1", control.resourceReads.Load(), control.liveReads.Load())
 			}
 			if !reflect.DeepEqual(snapshot, &first.slurmJobIR.Components[0].Pods) {
 				t.Fatal("binding mutated shared membership")
@@ -362,6 +362,20 @@ func TestNativeGangResourceFailureDoesNotPoisonRetry(t *testing.T) {
 		if _, status := sb.PreFilter(t.Context(), states[i], pod, nil); !status.IsSuccess() {
 			t.Fatal(status)
 		}
+	}
+	// The first member validates the component without loading its layout.
+	if status := sb.PreBind(t.Context(), states[0], pods[0], "node1"); !status.IsSuccess() {
+		t.Fatal(status)
+	}
+	if control.resourceReads.Load() != 0 {
+		t.Fatal("read device layout for a Pod without a claim")
+	}
+	state, _ := getStateData(states[0])
+	if _, status := state.native.validateBinding(t.Context(), control, pods[0], "outside-allocation"); status.Code() != fwk.Unschedulable {
+		t.Fatalf("accepted a node outside the component: %v", status)
+	}
+	for _, pod := range pods {
+		pod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{}
 	}
 	control.resourceErr = errors.New("resource lookup unavailable")
 	for i, pod := range pods {
@@ -602,8 +616,8 @@ func TestNativeGangSharesValidationAcross2048Bindings(t *testing.T) {
 		})
 	}
 	bindings.Wait()
-	if control.allocationReads.Load() != 1 || control.liveReads.Load() != 1 || control.resourceReads.Load() != 1 {
-		t.Fatalf("allocation=%d live=%d resources=%d; want one each", control.allocationReads.Load(), control.liveReads.Load(), control.resourceReads.Load())
+	if control.allocationReads.Load() != 1 || control.liveReads.Load() != 1 || control.resourceReads.Load() != 0 {
+		t.Fatalf("allocation=%d live=%d resources=%d; want 1, 1, 0", control.allocationReads.Load(), control.liveReads.Load(), control.resourceReads.Load())
 	}
 }
 
