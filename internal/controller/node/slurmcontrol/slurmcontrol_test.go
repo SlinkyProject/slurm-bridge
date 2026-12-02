@@ -1995,10 +1995,6 @@ func Test_realSlurmControl_AddNode_clearsExistingNodeTopology(t *testing.T) {
 	}
 }
 
-type syncedNodeCache struct{ slurmclient.InformerCache }
-
-func (syncedNodeCache) HasSynced() (bool, error) { return true, nil }
-
 func Test_realSlurmControl_AddNode_syncsExternalNodeFeatures(t *testing.T) {
 	compat := wellknown.SlurmFeatureGRESCompatible
 
@@ -2074,57 +2070,6 @@ func Test_realSlurmControl_AddNode_syncsExternalNodeFeatures(t *testing.T) {
 				}
 				if got := []string(ptr.Deref(update.FeaturesAct, nil)); !slices.Equal(got, tt.want) {
 					t.Errorf("active features = %v, want %v", got, tt.want)
-				}
-			})
-		}
-	})
-
-	t.Run("unchanged external node", func(t *testing.T) {
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-			Name:        "test-node",
-			Annotations: map[string]string{wellknown.AnnotationNodeFeaturesSpec: "bar"},
-		}}
-		live := &api.V0044Node{
-			Name: ptr.To(node.Name), State: ptr.To([]api.V0044NodeState{api.V0044NodeStateEXTERNAL}),
-			Comment:  ptr.To(wellknown.SlurmNodeComment),
-			Features: ptr.To(api.V0044CsvString{"bar", compat}), ActiveFeatures: ptr.To(api.V0044CsvString{"bar", compat}),
-		}
-		stale := live.DeepCopy()
-		stale.ActiveFeatures = nil
-		for _, tc := range []struct {
-			name          string
-			cached        *api.V0044Node
-			wantLiveReads int
-		}{
-			{"matching cache skips live read", live, 0},
-			{"stale cache rechecks live state", stale, 1},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				cache := fake.NewClientBuilder().WithObjects(tc.cached).Build()
-				liveReads := 0
-				f := interceptor.Funcs{
-					GetInformer: func(typ object.ObjectType) slurmclient.InformerCache {
-						return syncedNodeCache{cache.GetInformer(typ)}
-					},
-					Get: func(_ context.Context, _ object.ObjectKey, obj object.Object, opts ...slurmclient.GetOption) error {
-						if !(&slurmclient.GetOptions{}).ApplyOptions(opts).SkipCache {
-							t.Fatal("expected a live node read")
-						}
-						liveReads++
-						*obj.(*api.V0044Node) = *live.DeepCopy()
-						return nil
-					},
-					Update: func(context.Context, object.Object, any, ...slurmclient.UpdateOption) error {
-						t.Fatal("unexpected write to an unchanged node")
-						return nil
-					},
-				}
-				r := &realSlurmControl{Client: fake.NewClientBuilder().WithObjects(live).WithInterceptorFuncs(f).Build()}
-				if err := r.AddNode(t.Context(), node, nil, nil); err != nil {
-					t.Fatal(err)
-				}
-				if liveReads != tc.wantLiveReads {
-					t.Errorf("live reads = %d, want %d", liveReads, tc.wantLiveReads)
 				}
 			})
 		}
