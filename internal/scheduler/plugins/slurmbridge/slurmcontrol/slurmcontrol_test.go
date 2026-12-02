@@ -667,6 +667,7 @@ func Test_realSlurmControl_UpdateJobPreservesSubmissionFields(t *testing.T) {
 						Partition:    ptr.To("compute"),
 						QOS:          ptr.To("normal"),
 						Reservation:  ptr.To("training-reservation"),
+						SegmentSize:  ptr.To(int32(2)),
 						Wckey:        ptr.To("project"),
 						TimeLimit:    ptr.To(int32(30)),
 						Gres:         ptr.To("gres/gpu=1"),
@@ -698,7 +699,7 @@ func Test_realSlurmControl_UpdateJobPreservesSubmissionFields(t *testing.T) {
 						}
 						// Check the wire payload: null or zero still differs from
 						// omitting fields with submission-only semantics in Slurm.
-						for _, key := range []string{"user_id", "group_id", "account", "shared", "mcs_label", "current_working_directory", "flags", "hold", "admin_comment"} {
+						for _, key := range []string{"user_id", "group_id", "account", "shared", "mcs_label", "current_working_directory", "flags", "hold", "admin_comment", "segment_size"} {
 							if value, present := fields[key]; present {
 								t.Errorf("pending-job update sends %s=%s; want omitted", key, value)
 							}
@@ -1260,5 +1261,24 @@ func TestDRAExtraUsesLiveReadAndPropagatesMiss(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatalf("unexpected retries/live fallback: %d", calls)
+	}
+}
+
+func TestSegmentSubmission(t *testing.T) {
+	control := &realSlurmControl{mcsLabel: "kubernetes"}
+	component := slurmjobir.SlurmJobComponent{JobInfo: slurmjobir.SlurmJobIRJobInfo{
+		Exclusive: ptr.To(false), SegmentSize: ptr.To(int32(4)),
+		SpreadSegments: true, ConsolidateSegments: true,
+	}}
+	desc, err := control.buildJobSubmission(v1.PartialObjectMetadata{}, component)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desc.SegmentSize == nil || !ptr.Deref(desc.SegmentSize.Set, false) || ptr.Deref(desc.SegmentSize.Number, 0) != 4 {
+		t.Errorf("segment_size = %+v", desc.SegmentSize)
+	}
+	want := []api.V0044JobDescMsgFlags{api.V0044JobDescMsgFlagsEXTERNALJOB, api.V0044JobDescMsgFlagsSPREADSEGMENTS, api.V0044JobDescMsgFlagsCONSOLIDATESEGMENTS}
+	if !slices.Equal(ptr.Deref(desc.Flags, nil), want) || !slices.Contains(ptr.Deref(desc.Shared, nil), api.V0044JobDescMsgSharedMcs) {
+		t.Errorf("flags = %v, shared = %v", desc.Flags, desc.Shared)
 	}
 }

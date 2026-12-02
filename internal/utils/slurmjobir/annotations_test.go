@@ -58,6 +58,10 @@ func Test_parseUserAnnotations(t *testing.T) {
 					wellknown.AnnotationTimeLimit:   "30",
 					wellknown.AnnotationUserId:      "1000",
 					wellknown.AnnotationWckey:       "key",
+
+					wellknown.AnnotationSegment:             "0",
+					wellknown.AnnotationSpreadSegments:      "false",
+					wellknown.AnnotationConsolidateSegments: "true",
 				},
 			},
 			wantErr: false,
@@ -80,6 +84,9 @@ func Test_parseUserAnnotations(t *testing.T) {
 					TimeLimit:   ptr.To(int32(30)),
 					UserId:      ptr.To("1000"),
 					Wckey:       ptr.To("key"),
+
+					SegmentSize:         ptr.To(int32(0)),
+					ConsolidateSegments: true,
 				},
 			},
 		},
@@ -276,5 +283,16 @@ func TestPodAnnotationPrecedence(t *testing.T) {
 				t.Fatalf("Pod overrides or nonconflicting defaults lost: %+v", info)
 			}
 		})
+	}
+}
+
+func TestInvalidSegmentAnnotations(t *testing.T) {
+	for key, value := range map[string]string{
+		wellknown.AnnotationSegment:        "65534",
+		wellknown.AnnotationSpreadSegments: "typo",
+	} {
+		if err := parseUserAnnotations(&SlurmJobComponent{}, map[string]string{key: value}); err == nil {
+			t.Errorf("accepted %s=%q", key, value)
+		}
 	}
 }

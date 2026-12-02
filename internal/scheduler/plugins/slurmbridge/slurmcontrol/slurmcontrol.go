@@ -332,7 +332,17 @@ func (r *realSlurmControl) buildJobSubmission(root metav1.PartialObjectMetadata,
 	desc.Shared = sharedFromExclusiveAnnotation(&component)
 	desc.McsLabel = ptr.To(r.mcsLabel)
 	desc.CurrentWorkingDirectory = ptr.To("/tmp")
-	desc.Flags = &[]api.V0044JobDescMsgFlags{api.V0044JobDescMsgFlagsEXTERNALJOB}
+	if size := component.JobInfo.SegmentSize; size != nil {
+		desc.SegmentSize = &api.V0044Uint16NoValStruct{Set: ptr.To(true), Number: size}
+	}
+	flags := []api.V0044JobDescMsgFlags{api.V0044JobDescMsgFlagsEXTERNALJOB}
+	if component.JobInfo.SpreadSegments {
+		flags = append(flags, api.V0044JobDescMsgFlagsSPREADSEGMENTS)
+	}
+	if component.JobInfo.ConsolidateSegments {
+		flags = append(flags, api.V0044JobDescMsgFlagsCONSOLIDATESEGMENTS)
+	}
+	desc.Flags = &flags
 	// Register every component held. ReleaseJob applies priority separately
 	// after all components' eligibility updates succeed.
 	desc.Hold = ptr.To(true)

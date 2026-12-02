@@ -15,8 +15,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	api "github.com/SlinkyProject/slurm-client/api/v0044"
+
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/externaljobinfo"
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjob"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjobir"
 )
 
@@ -84,5 +89,35 @@ func TestRegistrationEvents(t *testing.T) {
 	}
 	if event := recorder.events[1]; event.Type != corev1.EventTypeWarning || event.Reason != "SlurmRegistrationFailed" || event.Message != failure.Error() || event.InvolvedObject.UID != group.UID {
 		t.Fatalf("unexpected failure event: %+v", event)
+	}
+}
+
+func TestPendingConstraintEvent(t *testing.T) {
+	recorder := &registrationRecorder{}
+	r := &Reconciler{eventRecorder: recorder, eventHistory: cache.NewExpiring()}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "worker", UID: "pod-uid"}}
+	info := externaljobinfo.ExternalJobInfo{Pods: []string{externaljobinfo.PodKey(pod)}}
+	raw := &api.V0044JobInfo{
+		JobId: ptr.To(int32(42)), AdminComment: ptr.To(info.ToString()),
+		JobState:  ptr.To([]api.V0044JobInfoJobState{api.V0044JobInfoJobStatePENDING}),
+		NodeCount: &api.V0044Uint32NoValStruct{Set: ptr.To(true), Number: ptr.To(int32(3))}, SegmentSize: ptr.To(int32(2)),
+	}
+	for _, reason := range []string{"Resources", "BadConstraints", "BadConstraints"} {
+		raw.StateReason = &reason
+		job, err := slurmjob.RegisteredJobFromInfo(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.publishRegistered(t.Context(), podRequest(pod), nil, []slurmjob.RegisteredJob{job}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(recorder.events) != 1 {
+		t.Fatalf("expected one constraint warning, got %v", recorder.events)
+	}
+	e := recorder.events[0]
+	if e.InvolvedObject.UID != pod.UID || e.Type != corev1.EventTypeWarning || e.Reason != "SlurmBadConstraints" ||
+		e.Message != "Slurm job 42 is pending: BadConstraints, nodes=3, segment=2" {
+		t.Fatalf("unexpected event: %+v", e)
 	}
 }

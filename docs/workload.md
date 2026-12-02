@@ -407,6 +407,7 @@ templates as appropriate.
 | Identity and accounting | `account`, `group-id`, `user-id`, `wckey`                                             |
 | Scheduling policy       | `constraints`, `exclusive`, `licenses`, `partition`, `priority`, `qos`, `reservation` |
 | Resources               | `cpu-per-task`, `gres`, `max-nodes`, `mem-per-node`, `min-nodes`                      |
+| Topology                | `segment`, `spread-segments`, `consolidate-segments`                                  |
 | Naming and duration     | `job-name`, `timelimit`                                                               |
 
 Prefix every suffix with `slurmjob.slinky.slurm.net/`; for example,
@@ -435,10 +436,22 @@ with an additional feature: a bare count such as `rack1*2`, and an OR outside
 parentheses mixed with parentheses or brackets such as `(a&b)|(c&d)`. Rewrite
 these with a single level of grouping, for example `[a&b|c&d]`.
 
-The `user-id`, `group-id`, `account`, and `exclusive` annotations apply only at
-submission. Changing them does not modify an existing Slurm job; submit a new
-workload to use different values. Bridge preserves the submitted ownership and
-isolation when updating the job through its privileged Slurm identity.
+On a partition that supports segments, `segment` sets the number of nodes per
+segment. For example, `segment: "2"` requests two-node segments. With
+`topology/block`, `spread-segments: "true"` keeps different segments from
+sharing a base block. `consolidate-segments: "true"` keeps all segments within
+one higher-level block.
+
+Bridge applies `segment`, `spread-segments`, and `consolidate-segments` only
+when it submits the Slurm job. To change segment placement, submit a new
+workload, even if the original job is still pending. Slurm added support for
+updating these options in 26.11. Bridge uses submission-only behavior across
+supported Slurm versions.
+
+The `user-id`, `group-id`, `account`, and `exclusive` annotations also apply
+only at submission. Submit a new workload to use different values. Bridge
+preserves the submitted ownership and isolation when updating the job through
+its privileged Slurm identity.
 
 Other annotations can update a Slurm job while it is pending. Slurm validates
 each change, but a failed update can still have partially applied changes.
