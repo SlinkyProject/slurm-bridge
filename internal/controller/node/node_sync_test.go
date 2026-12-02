@@ -6,6 +6,8 @@ package node
 import (
 	"context"
 	"errors"
+	"slices"
+	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -28,6 +30,7 @@ import (
 	api "github.com/SlinkyProject/slurm-client/api/v0044"
 	slurmclient "github.com/SlinkyProject/slurm-client/pkg/client"
 	slurmclientfake "github.com/SlinkyProject/slurm-client/pkg/client/fake"
+	slurminterceptor "github.com/SlinkyProject/slurm-client/pkg/client/interceptor"
 	"github.com/SlinkyProject/slurm-client/pkg/object"
 
 	"github.com/SlinkyProject/slurm-bridge/internal/dra"
@@ -145,6 +148,80 @@ type patchCountingClient struct {
 func (c *patchCountingClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 	c.patchCalls++
 	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+type syncedNodeCache struct{ slurmclient.InformerCache }
+
+func (syncedNodeCache) HasSynced() (bool, error) { return true, nil }
+
+func TestSyncExternalNodeBeforeUndrain(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name: "worker", Labels: map[string]string{wellknown.LabelExternalNode: "true"},
+	}}
+	features := api.V0044CsvString{wellknown.SlurmFeatureGRESCompatible}
+	external := &api.V0044Node{
+		Name: ptr.To(node.Name), Comment: ptr.To(wellknown.SlurmNodeComment),
+		State:    ptr.To([]api.V0044NodeState{api.V0044NodeStateEXTERNAL}),
+		Features: &features, ActiveFeatures: &features,
+	}
+	drained := external.DeepCopy()
+	drained.State = ptr.To([]api.V0044NodeState{api.V0044NodeStateEXTERNAL, api.V0044NodeStateDRAIN})
+	drained.Reason = ptr.To("slurm-bridge: cordoned")
+	drifted := drained.DeepCopy()
+	drifted.Features = ptr.To(api.V0044CsvString{wellknown.SlurmFeatureGRESCompatible, "ssd"})
+	drifted.ActiveFeatures = drifted.Features
+	stale := external.DeepCopy()
+	stale.ActiveFeatures = nil
+
+	for _, tc := range []struct {
+		name          string
+		cached, live  *api.V0044Node
+		wantLiveReads int
+		wantUpdates   []string
+	}{
+		{"matching cache skips live read", external, external, 0, nil},
+		{"cache mismatch rechecks live state", stale, external, 1, nil},
+		{"reconcile features before undrain", drained, drifted, 2, []string{"features", "undrain"}},
+		{"drain observed after a cached match waits for reconciliation", external, drifted, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := slurmclientfake.NewClientBuilder().WithObjects(tc.cached).Build()
+			current := slurmclientfake.NewClientBuilder().WithObjects(tc.live).Build()
+			var updates []string
+			liveReads := 0
+			slurm := slurmclientfake.NewClientBuilder().WithInterceptorFuncs(slurminterceptor.Funcs{
+				GetInformer: func(typ object.ObjectType) slurmclient.InformerCache {
+					return syncedNodeCache{snapshot.GetInformer(typ)}
+				},
+				Get: func(ctx context.Context, key object.ObjectKey, obj object.Object, opts ...slurmclient.GetOption) error {
+					if (&slurmclient.GetOptions{}).ApplyOptions(opts).SkipCache {
+						liveReads++
+					}
+					return current.Get(ctx, key, obj)
+				},
+				Update: func(_ context.Context, _ object.Object, req any, _ ...slurmclient.UpdateOption) error {
+					update := req.(api.V0044UpdateNodeMsg)
+					switch {
+					case update.Features != nil && slices.Equal(*update.Features, features) &&
+						slices.Equal(ptr.Deref(update.FeaturesAct, nil), features):
+						updates = append(updates, "features")
+					case slices.Equal(ptr.Deref(update.State, nil), []api.V0044UpdateNodeMsgState{api.V0044UpdateNodeMsgStateUNDRAIN}):
+						updates = append(updates, "undrain")
+					default:
+						t.Fatalf("unexpected update: %+v", update)
+					}
+					return nil
+				},
+			}).Build()
+			r := NewReconciler(fake.NewFakeClient(node.DeepCopy()), slurm, schedulerName, nil, nil)
+			if err := r.Sync(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(node)}); err != nil {
+				t.Fatal(err)
+			}
+			if liveReads != tc.wantLiveReads || !slices.Equal(updates, tc.wantUpdates) {
+				t.Errorf("live reads = %d, updates = %v; want %d, %v", liveReads, updates, tc.wantLiveReads, tc.wantUpdates)
+			}
+		})
+	}
 }
 
 var _ = Describe("Sync()", func() {

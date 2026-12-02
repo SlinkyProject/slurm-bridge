@@ -43,6 +43,9 @@ type SlurmControlInterface interface {
 	IsNodeDrained(ctx context.Context, node *corev1.Node) (bool, error)
 	// IsNodeExternal checks if the slurm node is an external node
 	IsNodeExternal(ctx context.Context, node *corev1.Node) (bool, error)
+	// CanSkipNodeRegistration reports whether the cached external node needs neither
+	// metadata reconciliation nor an undrain. Check for recreation first.
+	CanSkipNodeRegistration(ctx context.Context, node *corev1.Node) bool
 	// AddNode registers an external Kubernetes node in Slurm, or reconciles
 	// bridge-owned metadata when the Slurm node already exists.
 	AddNode(ctx context.Context, node *corev1.Node, nodeInfo *nodeinfo.NodeInfo, draInventory []dra.GRESInventory) error
@@ -316,9 +319,6 @@ func (r *realSlurmControl) AddNode(ctx context.Context, node *corev1.Node, nodeI
 		return err
 	}
 
-	if r.cachedExternalNodeMatches(ctx, key, node) {
-		return nil
-	}
 	slurmNode := &api.V0044Node{}
 	err = r.Get(ctx, key, slurmNode, &slurmclient.GetOptions{SkipCache: true})
 	if err == nil {
@@ -401,8 +401,9 @@ func (r *realSlurmControl) AddNode(ctx context.Context, node *corev1.Node, nodeI
 	return nil
 }
 
-// A cached match can postpone reconciliation until the next informer update.
-func (r *realSlurmControl) cachedExternalNodeMatches(ctx context.Context, key slurmobject.ObjectKey, node *corev1.Node) bool {
+// CanSkipNodeRegistration implements SlurmControlInterface.
+func (r *realSlurmControl) CanSkipNodeRegistration(ctx context.Context, node *corev1.Node) bool {
+	key := slurmobject.ObjectKey(nodeutils.GetSlurmNodeName(node))
 	cached := &api.V0044Node{}
 	nodes := r.GetInformer(cached.GetType())
 	if nodes == nil {
@@ -413,6 +414,7 @@ func (r *realSlurmControl) cachedExternalNodeMatches(ctx context.Context, key sl
 	}
 	return nodes.Get(ctx, key, cached) == nil &&
 		slurmutils.GetStateAsSet(cached.State).Has(api.V0044NodeStateEXTERNAL) &&
+		(node.Spec.Unschedulable || shouldSkipUndrain(ctx, cached)) &&
 		ptr.Deref(cached.Comment, "") != "" &&
 		ptr.Deref(cached.Topology, "") == node.Annotations[wellknown.AnnotationNodeTopologySpec] &&
 		nodeFeatureUpdate(node, cached) == nil
