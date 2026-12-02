@@ -5,6 +5,7 @@ package scheduler
 
 import (
 	"regexp"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -13,9 +14,17 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// kube-scheduler v1.37 passes the PlacementFeasible failure as the event note,
-// optionally prefixed when propagating the group status to a member.
-var gangSizeFailure = regexp.MustCompile(`^(pod group is unschedulable, )*minCount \([0-9]+\) cannot be satisfied: [0-9]+ scheduled, [0-9]+ remaining$`)
+// kube-scheduler v1.37 can wrap a PlacementFeasible failure when reporting it
+// for a placement or propagating it to a Pod. Each pattern consumes one prefix.
+var gangFailureWrappers = []string{
+	`pod group is unschedulable, `,
+	`0/[1-9][0-9]* placements are available, first placement status: `,
+}
+
+// TODO: Have kube-scheduler record gang failures on the PodGroup upstream,
+// where it still knows which Pods failed individually.
+var gangSizeFailure = regexp.MustCompile(`^(?:` + strings.Join(gangFailureWrappers, "|") + `)*` +
+	`minCount \([0-9]+\) cannot be satisfied: [0-9]+ scheduled, [0-9]+ remaining$`)
 
 // The framework repeats a gang-size failure for each remaining Pod. Refer those
 // events to the group so the existing broadcaster aggregates them into a series.
