@@ -55,6 +55,8 @@ func (r *gangEventRecorder) Eventf(regarding, related runtime.Object, eventType,
 				APIVersion: r.apiVersion, Kind: "PodGroup",
 				Namespace: group.Namespace, Name: group.Name, UID: group.UID,
 			}
+			// The series spans retries, and the unmet requirement can belong to a parent group.
+			note = "A gang scheduling requirement blocked pods in this group."
 		}
 	}
 	r.EventRecorderLogger.Eventf(regarding, related, eventType, reason, action, note, args...)
