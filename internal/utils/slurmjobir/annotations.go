@@ -5,7 +5,9 @@ package slurmjobir
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -124,6 +126,24 @@ func parseUserAnnotations(slurmJobComponent *SlurmJobComponent, anno map[string]
 			slurmJobComponent.JobInfo.QOS = &value
 		case wellknown.AnnotationReservation:
 			slurmJobComponent.JobInfo.Reservation = &value
+		case wellknown.AnnotationSegment:
+			// Slurm reserves the two largest uint16 values for NO_VAL16 and INFINITE16.
+			const maxSegmentSize = 65533
+			size, err := ConvStrTo32(value)
+			if err != nil || *size < 0 || *size > maxSegmentSize {
+				return fmt.Errorf("annotation %q: expected an integer from 0 to %d, got %q", key, maxSegmentSize, value)
+			}
+			slurmJobComponent.JobInfo.SegmentSize = size
+		case wellknown.AnnotationSpreadSegments, wellknown.AnnotationConsolidateSegments:
+			enabled, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("annotation %q: %w", key, err)
+			}
+			if key == wellknown.AnnotationSpreadSegments {
+				slurmJobComponent.JobInfo.SpreadSegments = enabled
+			} else {
+				slurmJobComponent.JobInfo.ConsolidateSegments = enabled
+			}
 		case wellknown.AnnotationTimeLimit:
 			minutes, err := timelimit.Parse(value)
 			if err != nil {

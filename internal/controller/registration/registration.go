@@ -97,6 +97,7 @@ func (r *Reconciler) publishRegistered(ctx context.Context, key Request, pods []
 		if job.Finished {
 			continue
 		}
+		r.reportBadConstraints(key, job)
 		var members []corev1.Pod
 		for _, pod := range pods {
 			if membership.Contains(&pod, job.JobId) {

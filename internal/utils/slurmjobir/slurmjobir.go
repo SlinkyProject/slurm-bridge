@@ -88,6 +88,10 @@ type SlurmJobIRJobInfo struct {
 	TimeLimit    *int32
 	UserId       *string
 	Wckey        *string
+
+	SegmentSize         *int32
+	SpreadSegments      bool
+	ConsolidateSegments bool
 }
 
 // Slurm Job Intermediate Representation (IR)

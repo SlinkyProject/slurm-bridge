@@ -8,10 +8,18 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjob"
 )
 
 const registrationEventReminder = 5 * time.Minute
+
+type jobEventKey struct {
+	Request
+	jobID int32
+}
 
 type registrationEvent struct {
 	eventType, reason, message string
@@ -20,6 +28,10 @@ type registrationEvent struct {
 // Allocation keys serialize these calls and include object UIDs and LWS replica
 // identities. Expiry permits reminders without retaining completed workloads.
 func (r *Reconciler) registrationEvent(key Request, eventType, reason, message string) {
+	r.recordEvent(key, 0, eventType, reason, message)
+}
+
+func (r *Reconciler) recordEvent(key Request, jobID int32, eventType, reason, message string) {
 	if r.eventRecorder == nil {
 		return
 	}
@@ -34,17 +46,36 @@ func (r *Reconciler) registrationEvent(key Request, eventType, reason, message s
 	if key.ReplicaHash != "" {
 		message = fmt.Sprintf("Replica %s: %s", key.ReplicaHash, message)
 	}
+	historyKey := jobEventKey{key, jobID}
 	event := registrationEvent{eventType, reason, message}
-	if previous, found := r.eventHistory.Get(key); found && previous == event {
+	if previous, found := r.eventHistory.Get(historyKey); found && previous == event {
 		return
 	}
-	r.eventHistory.Set(key, event, registrationEventReminder)
+	r.eventHistory.Set(historyKey, event, registrationEventReminder)
 	r.eventRecorder.Eventf(ref, eventType, reason, "%s", message)
+}
+
+func (r *Reconciler) reportBadConstraints(key Request, job slurmjob.RegisteredJob) {
+	record := job.Record
+	if !job.Pending || record == nil || ptr.Deref(record.StateReason, "") != "BadConstraints" {
+		return
+	}
+	message := fmt.Sprintf("Slurm job %d is pending: BadConstraints", job.JobId)
+	if description := ptr.Deref(record.StateDescription, ""); description != "" {
+		message += ": " + description
+	}
+	if count := record.NodeCount; count != nil && ptr.Deref(count.Set, false) && count.Number != nil {
+		message += fmt.Sprintf(", nodes=%d", *count.Number)
+	}
+	if size := ptr.Deref(record.SegmentSize, 0); size > 0 {
+		message += fmt.Sprintf(", segment=%d", size)
+	}
+	r.recordEvent(key, job.JobId, corev1.EventTypeWarning, "SlurmBadConstraints", message)
 }
 
 func (r *Reconciler) clearRegistrationEvent(key Request) {
 	if r.eventHistory != nil {
-		r.eventHistory.Delete(key)
+		r.eventHistory.Delete(jobEventKey{key, 0})
 	}
 }
 
