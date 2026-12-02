@@ -140,6 +140,7 @@ func TestGangFailureEventSeries(t *testing.T) {
 						require.Nil(check, event.Series)
 					case "PodGroup":
 						require.Equal(check, group.UID, event.Regarding.UID)
+						require.Equal(check, "A gang scheduling requirement blocked pods in this group.", event.Note)
 						require.NotNil(check, event.Series)
 						require.EqualValues(check, 2, event.Series.Count)
 					}
