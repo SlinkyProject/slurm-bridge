@@ -64,7 +64,13 @@ func setup(ctx context.Context, opts *options.Options, registryOptions ...app.Op
 	}
 	var completedProfiles []schedulerconfig.KubeSchedulerProfile
 	sched, err := scheduler.New(ctx, cc.Client, cc.InformerFactory, cc.DynInformerFactory,
-		func(name string) events.EventRecorderLogger { return cc.EventBroadcaster.NewRecorder(name) },
+		func(name string) events.EventRecorderLogger {
+			recorder := cc.EventBroadcaster.NewRecorder(name)
+			if utilfeature.DefaultFeatureGate.Enabled(features.GenericWorkload) {
+				return newGangEventRecorder(recorder, cc.InformerFactory.Scheduling().V1beta1().PodGroups().Lister(), workloadclient.PodGroupAPIVersion(cc.Client))
+			}
+			return recorder
+		},
 		scheduler.WithComponentConfigVersion(cc.ComponentConfig.APIVersion),
 		scheduler.WithKubeConfig(cc.KubeConfig),
 		scheduler.WithProfiles(cc.ComponentConfig.Profiles...),
