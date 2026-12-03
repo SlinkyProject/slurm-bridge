@@ -1026,18 +1026,17 @@ func (sb *SlurmBridge) PreBind(ctx context.Context, state fwk.CycleState, pod *c
 	// Note that whole node allocations in slurm will look like all
 	// resources were requested, but that doesn't mean the pod
 	// intended to use them.
-	node := &corev1.Node{}
-	if err := sb.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
-		return fwk.NewStatus(fwk.Error, err.Error())
+	slurmNode, err := sb.kubeNodeIndex.slurmName(nodeName)
+	if err != nil {
+		return fwk.AsStatus(err)
 	}
-	slurmNode := nodecontrollerutils.GetSlurmNodeName(node)
-	var resources *slurmcontrol.NodeResources
+	var component *nativeComponent
 	if s.native != nil {
 		if s.nodeName != nodeName {
 			return fwk.NewStatus(fwk.Unschedulable, "selected node differs from gang assignment")
 		}
 		var status *fwk.Status
-		resources, status = s.native.resourcesFor(ctx, sb.slurmControl, pod, slurmNode)
+		component, status = s.native.validateBinding(ctx, sb.slurmControl, pod, slurmNode)
 		if !status.IsSuccess() {
 			return status
 		}
@@ -1057,10 +1056,20 @@ func (sb *SlurmBridge) PreBind(ctx context.Context, state fwk.CycleState, pod *c
 			liveJob.Pending || liveJob.Finished || !slices.Contains(slurmNodes, slurmNode) {
 			return fwk.NewStatus(fwk.Unschedulable, "Slurm allocation no longer owns the selected node")
 		}
+	}
+
+	needsLayout, err := sb.needsDeviceLayout(ctx, pod)
+	if err != nil || !needsLayout {
+		return fwk.AsStatus(err)
+	}
+	var resources *slurmcontrol.NodeResources
+	if component != nil {
+		resources, err = component.resourcesFor(ctx, sb.slurmControl, pod, slurmNode)
+	} else {
 		resources, err = sb.slurmControl.GetResources(ctx, pod, slurmNode)
-		if err != nil {
-			return fwk.AsStatus(err)
-		}
+	}
+	if err != nil {
+		return fwk.AsStatus(err)
 	}
 
 	err = sb.manageResourceClaim(ctx, pod, nodeName, resources)

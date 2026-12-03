@@ -5,9 +5,9 @@ package slurmcontrol
 
 import (
 	"context"
+	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 
 	api "github.com/SlinkyProject/slurm-client/api/v0044"
@@ -21,17 +21,20 @@ func nodePartitionKeys(obj object.Object) []string {
 }
 
 func (r *realSlurmControl) GetNodeNames(ctx context.Context, partition *string) ([]string, error) {
-	names := sets.New[string]()
-	for _, name := range strings.Split(ptr.Deref(partition, r.partition), ",") {
-		nodes := &api.V0044NodeObjectList{}
-		if err := r.nodes.ByIndex(ctx, nodePartitionIndex, strings.TrimSpace(name), nodes); err != nil {
-			return nil, err
-		}
-		for _, node := range nodes.Items {
-			if name := ptr.Deref(node.Name, ""); name != "" {
-				names.Insert(name)
-			}
+	partitions := strings.Split(ptr.Deref(partition, r.partition), ",")
+	for i, name := range partitions {
+		partitions[i] = strings.TrimSpace(name)
+	}
+	keys, err := r.nodes.KeysByIndex(ctx, nodePartitionIndex, partitions...)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if key != "" {
+			names = append(names, string(key))
 		}
 	}
-	return sets.List(names), nil
+	slices.Sort(names)
+	return names, nil
 }
