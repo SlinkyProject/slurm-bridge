@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/cache"
 
@@ -93,4 +94,20 @@ func (sb *SlurmBridge) slurmToKubeNodes(ctx context.Context, slurmNodes []string
 		}
 	}
 	return nil, fmt.Errorf("allocated nodes exist in Kubernetes but are not yet reflected in the node informer cache")
+}
+
+// slurmName reads the same Node watch used for placement. Binding still verifies
+// the live Slurm allocation separately. This lookup only translates node names.
+func (c *kubeNodeNameIndex) slurmName(name string) (string, error) {
+	if c == nil || !c.hasSynced() {
+		return "", fmt.Errorf("kubernetes node informer is not synced")
+	}
+	obj, exists, err := c.index.GetByKey(name)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", apierrors.NewNotFound(corev1.Resource("nodes"), name)
+	}
+	return nodeutils.GetSlurmNodeName(obj.(*corev1.Node)), nil
 }

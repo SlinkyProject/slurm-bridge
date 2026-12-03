@@ -150,8 +150,10 @@ func TestSchedulerAllocationBeforeBind(t *testing.T) {
 				return base.Get(ctx, key, obj, opts...)
 			}})
 			sb := &SlurmBridge{Client: kubefake.NewClientBuilder().WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}}).Build(), slurmControl: newTestSlurmControl(t, c, "", "")}
+			sb.kubeNodeIndex = testKubeNodeIndex(t, sb.Client)
 			s := &stateData{slurmJobIR: ir}
 			pod := &ir.Components[1].Pods.Items[0]
+			pod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{ResourceClaimName: allocationClaimName(pod)}
 			if status := sb.checkAllocation(t.Context(), s, pod); !status.IsSuccess() {
 				t.Fatal(status)
 			}
