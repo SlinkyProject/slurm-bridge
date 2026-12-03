@@ -229,3 +229,11 @@ func (p *podGroups) ApplyStatus(ctx context.Context, pg *apply.PodGroupApplyConf
 	}
 	return p.Patch(ctx, *pg.Name, types.ApplyPatchType, data, opts.ToPatchOptions(), "status")
 }
+
+// PodGroupAPIVersion is the served version for event references to adapted groups.
+func PodGroupAPIVersion(client kubernetes.Interface) string {
+	if _, ok := client.(*clientset); ok {
+		return "scheduling.k8s.io/v1alpha2"
+	}
+	return scheduling.SchemeGroupVersion.String()
+}
