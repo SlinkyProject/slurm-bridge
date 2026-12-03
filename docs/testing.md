@@ -277,6 +277,10 @@ export E2E_KUBE_CONTEXT=kind-slinky-benchmark
 make benchmark
 ```
 
+When preparing the cluster with `--kwok`, set `KWOK_WORKERS` for Pod stages and
+Node leases (default 16) or `KWOK_NODE_STAGE_WORKERS` for Node stages (default
+4).
+
 Workflow YAML settings accept `${ENV_VAR:-default}`, for example
 `BENCHMARK_INFERENCE_JOBS=60 BENCHMARK_TRAINING_JOBS=20 make benchmark`. Set
 `BENCHMARK_CONFIG_DIR` to a checked-out configuration bundle (including from the
@@ -295,6 +299,21 @@ occupancy and gang progress reports. `summary.txt` contains the final headline
 stats; `results.json` and `timeline.csv` contain the details. CI retains the
 same artifacts. Set `SLURM_VALUES=/path/to/values.yaml` during cluster setup to
 apply extra Slurm Helm values, including CI-owned configuration.
+
+Set `BENCHMARK_NAMESPACE_CLEANUP_TIMEOUT_SECONDS` to change how long the runner
+waits for namespace deletion. The default is 300 seconds.
+
+### Workload phase tracing
+
+Set `scheduler.slinky.slurm.net/trace: "true"` in the Pod template's
+`metadata.annotations` to trace registration, scheduling, binding observation,
+and cleanup. Each `WORKLOAD_TRACE` record includes the stage, UTC timestamp,
+namespace, workload name, and Pod UID. Start log capture before the run:
+
+```sh
+kubectl --context "$E2E_KUBE_CONTEXT" -n slurm logs -f deployment/slurm-bridge-scheduler |
+  sed -n 's/^WORKLOAD_TRACE //p' > workload-trace.jsonl
+```
 
 ### DRA devices
 

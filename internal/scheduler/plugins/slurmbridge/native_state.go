@@ -22,6 +22,7 @@ import (
 
 	"github.com/SlinkyProject/slurm-bridge/internal/scheduler/plugins/slurmbridge/slurmcontrol"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjobir"
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/workloadtrace"
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
 
@@ -133,7 +134,13 @@ func (sb *SlurmBridge) preFilterNative(ctx context.Context, s *stateData, pod *c
 				allocation.members[key] = nativeMember{pod: member, component: index}
 			}
 		}
+		workloadtrace.Emit(pod, "scheduling-turn", "groupUID", ir.RootPOM.UID)
 		allocation.status = sb.prepareNativeAllocation(ctx, pod, allocation, allocationResult.Jobs)
+		if workloadtrace.Enabled(pod) {
+			for _, job := range allocation.jobs {
+				workloadtrace.Emit(pod, "allocation-at-turn", "jobID", job.JobId, "held", job.Held, "pending", job.Pending, "finished", job.Finished, "allocated", job.Nodes != "", "status", allocation.status.Code().String())
+			}
+		}
 	}
 	s.native = allocation
 	if !allocation.status.IsSuccess() {

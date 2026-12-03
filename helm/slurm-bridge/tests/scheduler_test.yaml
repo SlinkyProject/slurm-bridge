@@ -566,3 +566,36 @@ tests:
       - matchRegex:
           path: data["scheduler-config.yaml"]
           pattern: '(?s)leaderElection:.*leaseDuration: 60s.*renewDeadline: 40s.*retryPeriod: 4s'
+  - it: configures node reconciliation workers
+    template: scheduler/deployment.yaml
+    set:
+      scheduler.nodeWorkers: 30
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --node-workers=30
+  - it: appends scheduler environment variables
+    template: scheduler/deployment.yaml
+    set:
+      scheduler.extraEnv:
+        - name: GOMEMLIMIT
+          value: 4GiB
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: 4GiB
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SLURM_JWT_FILE
+            value: /var/run/secrets/slurm/auth-token
+  - it: configures scheduler parallelism for allocation binding
+    template: scheduler/configmap.yaml
+    set:
+      schedulerConfig.parallelism: 64
+    asserts:
+      - matchRegex:
+          path: data["scheduler-config.yaml"]
+          pattern: 'parallelism: 64'

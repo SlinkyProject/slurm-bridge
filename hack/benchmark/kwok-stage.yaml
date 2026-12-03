@@ -21,24 +21,42 @@ spec:
         values: [Running]
   delay:
     durationFrom:
-      expressionFrom: .metadata.annotations["benchmark.slinky.slurm.net/runtime"]
-  next:
-    statusTemplate: |
-      {{ $now := Now }}
-      {{ $root := . }}
-      containerStatuses:
-      {{ range $index, $item := .spec.containers }}
-      {{ $origin := index $root.status.containerStatuses $index }}
-      - image: {{ $item.image | Quote }}
-        name: {{ $item.name | Quote }}
-        ready: false
-        restartCount: 0
-        started: false
-        state:
-          terminated:
-            exitCode: 0
-            reason: Completed
-            startedAt: {{ $origin.state.running.startedAt | Quote }}
-            finishedAt: {{ $now | Quote }}
-      {{ end }}
-      phase: Succeeded
+      # The ready stage records the fractional seconds lost from Pod status.
+      # For already-running Pods, round the old start time up to avoid finishing early.
+      cel:
+        expression: >-
+          ("benchmark.slinky.slurm.net/started-at" in self.metadata.annotations
+            ? timestamp(self.metadata.annotations["benchmark.slinky.slurm.net/started-at"])
+            : self.status.startTime + duration("1s"))
+          + duration(self.metadata.annotations["benchmark.slinky.slurm.net/runtime"])
+          - Now()
+  steps:
+    - patch:
+        type: json
+        subresource: status
+        template: |
+          {{ $now := Now }}
+          {{ $root := . }}
+          - op: test
+            path: /status/phase
+            value: Running
+          - op: add
+            path: /status/containerStatuses
+            value:
+            {{ range $index, $item := .spec.containers }}
+            {{ $origin := index $root.status.containerStatuses $index }}
+            - image: {{ $item.image | Quote }}
+              name: {{ $item.name | Quote }}
+              ready: false
+              restartCount: 0
+              started: false
+              state:
+                terminated:
+                  exitCode: 0
+                  reason: Completed
+                  startedAt: {{ $origin.state.running.startedAt | Quote }}
+                  finishedAt: {{ $now | Quote }}
+            {{ end }}
+          - op: add
+            path: /status/phase
+            value: Succeeded
