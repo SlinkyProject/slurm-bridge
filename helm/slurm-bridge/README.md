@@ -52,11 +52,16 @@ Kubernetes: `>= 1.34.0-0`
 | nameOverride | string | `""` | Overrides the name of the release. |
 | namespaceOverride | string | `""` | Overrides the namespace of the release. |
 | scheduler.affinity | object | `{}` | Set affinity for Kubernetes Pod scheduling. Ref: https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#affinity-and-anti-affinity |
+| scheduler.apiPriority.enabled | bool | `false` | Opt in to cluster-wide API Priority and Fairness rules for high-scale scheduling. |
+| scheduler.apiPriority.eventsPriorityLevelConfigurationName | string | `"workload-low"` | Existing priority level for Event writes. |
+| scheduler.apiPriority.priorityLevelConfigurationName | string | `"workload-high"` | Existing priority level for Pod binding requests. |
 | scheduler.controllers | list | `["node","registration"]` | Controllers to enable: node, registration, or [] to disable both. |
+| scheduler.extraEnv | list | `[]` | Additional environment variables for the scheduler container. |
 | scheduler.featureGates | object | `{"CompositePodGroup":true,"DRAExtendedResource":true,"DynamicResourceAllocation":true,"GenericWorkload":true,"SchedulerPopFromBackoffQ":false,"TopologyAwareWorkloadScheduling":true}` | Scheduler feature gates. GenericWorkload enables native group scheduling and controller registration by default, requiring the built-in Workload and PodGroup APIs on Kubernetes 1.36 or newer. Automatically disabled on Kubernetes 1.35. CompositePodGroup and TopologyAwareWorkloadScheduling require Kubernetes 1.37 and are only enabled when GenericWorkload is enabled. |
 | scheduler.image | object | `{"pullPolicy":"IfNotPresent","repository":"ghcr.io/slinkyproject/slurm-bridge-scheduler","tag":""}` | The image to use, `${repository}:${tag}`. Ref: https://kubernetes.io/docs/concepts/containers/images/#image-names |
 | scheduler.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
 | scheduler.nodeSelector | map[string]string | `{}` | Node label selector for pod assignment. Ref: https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#nodeselector |
+| scheduler.nodeWorkers | integer | `nil` | Max concurrent node reconciliation workers. Unset uses the scheduler default. |
 | scheduler.pdb | object | `{"enabled":false,"maxUnavailable":null,"minAvailable":1}` | PodDisruptionBudget for the scheduler deployment |
 | scheduler.pdb.enabled | bool | `false` | Enable PodDisruptionBudget. Only rendered when `replicaCount` is greater than 1, since a PDB over a single replica blocks node drains. |
 | scheduler.pdb.maxUnavailable | string | `nil` | Maximum pods that may be unavailable (int or quoted percent). Rendered only when set, and takes precedence over `minAvailable`. |
@@ -74,6 +79,7 @@ Kubernetes: `>= 1.34.0-0`
 | schedulerConfig.leaderElection.renewDeadline | string | `"10s"` | Time the leader retries renewing its lease before stepping down. |
 | schedulerConfig.leaderElection.retryPeriod | string | `"2s"` | Interval between attempts to acquire or renew the lease. |
 | schedulerConfig.mcsLabel | string | `"kubernetes"` | Set the Slurm MCS Label to use for external jobs. Ref: https://slurm.schedmd.com/sbatch.html#OPT_mcs-label |
+| schedulerConfig.parallelism | integer | `nil` | Kubernetes scheduler parallelism, including asynchronous API workers. Unset uses the Kubernetes default. |
 | schedulerConfig.partition | string | `"slurm-bridge"` | Set the default Slurm partition to use for external jobs. Ref: https://slurm.schedmd.com/sbatch.html#OPT_partition |
 | schedulerConfig.schedulerName | string | `"slurm-bridge-scheduler"` | Set the name of the scheduler. |
 | sharedConfig.deviceProfiles | string | `nil` | DRA DeviceProfiles recognized by Slurm Bridge. A DeviceClass resolves to a profile when its single CEL selector exactly matches `selector`. `name` becomes the Slurm GRES type and must remain stable while allocations using the profile exist. `driver` must be a Kubernetes DRA driver name and `backend.type` must be `core-bitmap` or `indexed-gres`; indexed GRES names must be DNS-1123 labels of at most 60 characters. An indexed GRES profile orders its devices into Slurm GRES indexes by name; set `backend.orderBy` to a string device attribute, such as `resource.kubernetes.io/pciBusID`, to order by that attribute instead. Leave this `null` to use the built-in profiles shown below, or set it to `[]` to disable all DeviceProfiles explicitly. |

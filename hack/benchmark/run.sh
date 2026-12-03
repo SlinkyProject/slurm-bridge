@@ -134,7 +134,7 @@ finish() {
 	if $locked; then
 		diagnostics
 		if $namespace_owned; then
-			kube delete namespace "$namespace" --ignore-not-found --wait=true --timeout=300s || status=1
+			kube delete namespace "$namespace" --ignore-not-found --wait=true --timeout="${BENCHMARK_NAMESPACE_CLEANUP_TIMEOUT_SECONDS:-300}s" || status=1
 			wait_idle "${BENCHMARK_CLEANUP_TIMEOUT_SECONDS:-300}" || {
 				status=1
 				slurm scancel --partition=slurm-bridge --full || true

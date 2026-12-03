@@ -25,9 +25,11 @@ import (
 	"k8s.io/kubernetes/pkg/features"
 	"k8s.io/kubernetes/pkg/scheduler"
 	schedulerconfig "k8s.io/kubernetes/pkg/scheduler/apis/config"
+	"k8s.io/kubernetes/pkg/scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/framework/runtime"
 
 	"github.com/SlinkyProject/slurm-bridge/internal/scheduler/workloadclient"
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/workloadtrace"
 )
 
 // setup constructs the scheduler and its version-aware PodGroup client from validated options.
@@ -82,6 +84,18 @@ func setup(ctx context.Context, opts *options.Options, registryOptions ...app.Op
 	}
 	if err := options.LogOrWriteConfig(klog.FromContext(ctx), opts.WriteConfigTo, &cc.ComponentConfig, completedProfiles); err != nil {
 		return nil, nil, err
+	}
+	// Trace the actual queue handoff, before any framework scheduling work.
+	next := sched.NextEntity
+	sched.NextEntity = func(logger klog.Logger) (framework.QueuedEntityInfo, error) {
+		entity, err := next(logger)
+		if err == nil && entity != nil {
+			entity.ForEachPodInfo(func(info *framework.QueuedPodInfo) bool {
+				workloadtrace.Emit(info.Pod, "queue-pop")
+				return true
+			})
+		}
+		return entity, err
 	}
 	return &cc, sched, nil
 }

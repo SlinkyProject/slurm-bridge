@@ -50,12 +50,18 @@ spec:
         {{- with .Values.scheduler.registrationWorkers }}
         - --registration-workers={{ . }}
         {{- end }}
+        {{- with .Values.scheduler.nodeWorkers }}
+        - --node-workers={{ . }}
+        {{- end }}
         {{- with .Values.scheduler.podWorkers }}
         - --pod-workers={{ . }}
         {{- end }}
         env:
         - name: SLURM_JWT_FILE
           value: /var/run/secrets/slurm/auth-token
+        {{- with .Values.scheduler.extraEnv }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         image: {{ include "slurm-bridge.scheduler.imageRef" . }}
         imagePullPolicy: {{ .Values.scheduler.image.pullPolicy }}
         livenessProbe:

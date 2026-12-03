@@ -1,0 +1,64 @@
+{{- /*
+SPDX-FileCopyrightText: Copyright (C) SchedMD LLC.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- $priority := .Values.scheduler.apiPriority | default dict }}
+{{- if $priority.enabled }}
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: {{ include "slurm-bridge.scheduler.fullname" . }}-leader-election
+  labels:
+    {{- include "slurm-bridge.scheduler.labels" . | nindent 4 }}
+spec:
+  matchingPrecedence: 798
+  priorityLevelConfiguration:
+    name: leader-election
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        - kind: ServiceAccount
+          serviceAccount:
+            name: {{ include "slurm-bridge.scheduler.name" . }}
+            namespace: {{ include "slurm-bridge.namespace" . }}
+      resourceRules:
+        - verbs: [get, create, update]
+          apiGroups: [coordination.k8s.io]
+          resources: [leases]
+          namespaces: [{{ include "slurm-bridge.namespace" . | quote }}]
+{{- range $events := list true false }}
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: {{ include "slurm-bridge.scheduler.fullname" $ }}{{ if $events }}-events{{ end }}
+  labels:
+    {{- include "slurm-bridge.scheduler.labels" $ | nindent 4 }}
+spec:
+  matchingPrecedence: {{ if $events }}799{{ else }}800{{ end }}
+  priorityLevelConfiguration:
+    name: {{ if $events }}{{ $priority.eventsPriorityLevelConfigurationName | default "workload-low" | quote }}{{ else }}{{ $priority.priorityLevelConfigurationName | default "workload-high" | quote }}{{ end }}
+  distinguisherMethod:
+    type: ByNamespace
+  rules:
+    - subjects:
+        - kind: ServiceAccount
+          serviceAccount:
+            name: {{ include "slurm-bridge.scheduler.name" $ }}
+            namespace: {{ include "slurm-bridge.namespace" $ }}
+      resourceRules:
+        {{- if $events }}
+        - verbs: [create, patch, update]
+          apiGroups: ["", "events.k8s.io"]
+          resources: [events]
+          namespaces: ["*"]
+        {{- else }}
+        - verbs: [create]
+          apiGroups: [""]
+          resources: [pods/binding]
+          namespaces: ["*"]
+        {{- end }}
+{{- end }}
+{{- end }}

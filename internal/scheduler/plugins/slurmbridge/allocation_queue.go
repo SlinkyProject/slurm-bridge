@@ -31,6 +31,7 @@ import (
 	slurmutils "github.com/SlinkyProject/slurm-client/pkg/utils"
 
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/externaljobinfo"
+	"github.com/SlinkyProject/slurm-bridge/internal/utils/workloadtrace"
 	"github.com/SlinkyProject/slurm-bridge/internal/wellknown"
 )
 
@@ -208,6 +209,9 @@ func (o *allocationObserver) pending(pod *corev1.Pod) bool {
 }
 
 func (o *allocationObserver) podUpdated(oldPod, newPod *corev1.Pod) {
+	if oldPod.Spec.NodeName == "" && newPod.Spec.NodeName != "" && newPod.Spec.SchedulerName == o.bridge.schedulerName {
+		workloadtrace.Emit(newPod, "bind-observed", "node", newPod.Spec.NodeName)
+	}
 	if !o.pending(newPod) {
 		return
 	}
@@ -216,6 +220,7 @@ func (o *allocationObserver) podUpdated(oldPod, newPod *corev1.Pod) {
 		// Pod updates repair active-queue order; Activate additionally bypasses
 		// backoff for this transition. Never repeatedly activate an unchanged
 		// allocation that a Kubernetes feasibility check might have rejected.
+		workloadtrace.Emit(newPod, "allocation-activated", "jobID", id)
 		o.bridge.activatePod(klog.FromContext(o.ctx), newPod)
 	}
 }
@@ -247,6 +252,9 @@ func (o *allocationObserver) reconcile(ctx context.Context, key client.ObjectKey
 		return nil
 	}
 	updated := pod.DeepCopy()
+	if want != "" {
+		workloadtrace.Emit(pod, "allocation-observed", "jobID", want)
+	}
 	if want == "" {
 		delete(updated.Labels, wellknown.LabelAllocatedJobId)
 	} else {
