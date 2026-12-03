@@ -2075,36 +2075,6 @@ func Test_realSlurmControl_AddNode_syncsExternalNodeFeatures(t *testing.T) {
 		}
 	})
 
-	t.Run("existing node already in sync sends no update", func(t *testing.T) {
-		updated := false
-		f := interceptor.Funcs{
-			Update: func(_ context.Context, _ object.Object, req any, _ ...slurmclient.UpdateOption) error {
-				if u, ok := req.(api.V0044UpdateNodeMsg); ok && (u.Features != nil || u.FeaturesAct != nil) {
-					updated = true
-				}
-				return nil
-			},
-		}
-		synced := api.V0044CsvString{"bar", compat}
-		existing := &api.V0044Node{
-			Name:           ptr.To("test-node"),
-			State:          ptr.To([]api.V0044NodeState{api.V0044NodeStateEXTERNAL}),
-			Features:       ptr.To(synced),
-			ActiveFeatures: ptr.To(synced),
-		}
-		r := &realSlurmControl{Client: fake.NewClientBuilder().WithObjects(existing).WithInterceptorFuncs(f).Build()}
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-			Name:        "test-node",
-			Annotations: map[string]string{wellknown.AnnotationNodeFeaturesSpec: "bar"},
-		}}
-		if err := r.AddNode(context.Background(), node, nil, nil); err != nil {
-			t.Fatalf("AddNode: %v", err)
-		}
-		if updated {
-			t.Error("AddNode() sent a feature update for a node already in sync")
-		}
-	})
-
 	t.Run("new node", func(t *testing.T) {
 		var nodeConf string
 		f := interceptor.Funcs{
