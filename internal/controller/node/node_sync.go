@@ -30,7 +30,7 @@ const eventReasonOverlappingDRADeviceProfiles = "OverlappingDRADeviceProfiles"
 func (r *NodeReconciler) Sync(ctx context.Context, req reconcile.Request) error {
 	var errs []error
 
-	registrationOwnsDrain, registrationErr := r.syncNodeRegistration(ctx, req)
+	skipUndrain, registrationErr := r.syncNodeRegistration(ctx, req)
 	if registrationErr != nil {
 		errs = append(errs, registrationErr)
 	}
@@ -39,7 +39,7 @@ func (r *NodeReconciler) Sync(ctx context.Context, req reconcile.Request) error 
 		errs = append(errs, err)
 	}
 
-	if err := r.syncState(ctx, req, registrationErr == nil && !registrationOwnsDrain); err != nil {
+	if err := r.syncState(ctx, req, registrationErr == nil && !skipUndrain); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -197,7 +197,7 @@ func (r *NodeReconciler) syncState(ctx context.Context, req reconcile.Request, a
 //   - If the unlabeled k8s node overlaps a non-external Slurm node, reconcile
 //     the bridge-owned Extra inventory without changing the node's lifecycle.
 //
-// The returned bool reports whether node registration currently owns the Slurm drain.
+// The returned bool tells syncState to skip undraining in this reconcile.
 func (r *NodeReconciler) syncNodeRegistration(ctx context.Context, req reconcile.Request) (bool, error) {
 
 	node := &corev1.Node{}
@@ -228,6 +228,11 @@ func (r *NodeReconciler) syncNodeRegistration(ctx context.Context, req reconcile
 			needsRecreate, err := r.slurmControl.NodeNeedsRecreate(ctx, node, nodeInfo, draInventory)
 			if err != nil {
 				return false, r.recordNodeRegistrationError(ctx, node, err)
+			}
+			if !needsRecreate && r.slurmControl.CanSkipNodeRegistration(ctx, node) {
+				// A later cache read could see a new drain. Only live registration
+				// can authorize releasing it, so skip undraining for this reconcile.
+				return true, r.clearSlurmGRESCompatibilityCondition(ctx, node)
 			}
 			if needsRecreate {
 				registrationOwnsDrain = true
