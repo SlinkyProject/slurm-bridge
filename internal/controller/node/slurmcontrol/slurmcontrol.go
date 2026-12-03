@@ -5,6 +5,7 @@ package slurmcontrol
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -43,6 +44,10 @@ type SlurmControlInterface interface {
 	IsNodeDrained(ctx context.Context, node *corev1.Node) (bool, error)
 	// IsNodeExternal checks if the slurm node is an external node
 	IsNodeExternal(ctx context.Context, node *corev1.Node) (bool, error)
+	// IsNodeManagedByNodeSet checks if slurm-operator runs the Slurm node's slurmd in a
+	// NodeSet pod on this Kubernetes node. slurm-operator then propagates the
+	// Kubernetes node's cordons to the Slurm node itself.
+	IsNodeManagedByNodeSet(ctx context.Context, node *corev1.Node) (bool, error)
 	// CanSkipNodeRegistration reports whether the cached external node needs neither
 	// metadata reconciliation nor an undrain. Check for recreation first.
 	CanSkipNodeRegistration(ctx context.Context, node *corev1.Node) bool
@@ -263,6 +268,42 @@ func (r *realSlurmControl) IsNodeExternal(ctx context.Context, node *corev1.Node
 
 	isNodeExternal := slurmutils.GetStateAsSet(slurmNode.State).Has(api.V0044NodeStateEXTERNAL)
 	return isNodeExternal, nil
+}
+
+// nodeSetPodInfo is the part of the pod information that slurm-operator writes into
+// the Comment of each Slurm node that one of its NodeSet pods registers.
+type nodeSetPodInfo struct {
+	Namespace string `json:"namespace"`
+	PodName   string `json:"podName"`
+	Node      string `json:"node"`
+}
+
+// parseNodeSetPodInfo reads slurm-operator's pod information from a Slurm node's Comment.
+// It returns false for any other comment, such as an administrator's.
+func parseNodeSetPodInfo(comment string) (nodeSetPodInfo, bool) {
+	podInfo := nodeSetPodInfo{}
+	if err := json.Unmarshal([]byte(comment), &podInfo); err != nil {
+		return nodeSetPodInfo{}, false
+	}
+	return podInfo, podInfo.PodName != ""
+}
+
+// IsNodeManagedByNodeSet implements SlurmControlInterface.
+func (r *realSlurmControl) IsNodeManagedByNodeSet(ctx context.Context, node *corev1.Node) (bool, error) {
+	key := slurmobject.ObjectKey(nodeutils.GetSlurmNodeName(node))
+	slurmNode := &api.V0044Node{}
+	if err := r.Get(ctx, key, slurmNode); err != nil {
+		if errors.Is(err, slurmerrors.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	if slurmutils.GetStateAsSet(slurmNode.State).Has(api.V0044NodeStateEXTERNAL) {
+		return false, nil
+	}
+	podInfo, ok := parseNodeSetPodInfo(ptr.Deref(slurmNode.Comment, ""))
+	return ok && podInfo.Node == node.Name, nil
 }
 
 // NodeNeedsRecreate implements SlurmControlInterface.

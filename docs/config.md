@@ -102,6 +102,12 @@ nodesets:
         scheduler.slinky.slurm.net/slurm-bridge: worker
 ```
 
+On such nodes, slurm-operator also propagates Kubernetes cordons to Slurm, with
+the drain reason from the node's `nodeset.slinky.slurm.net/node-cordon-reason`
+annotation or from its `propagatedNodeConditions`; slurm-bridge leaves those
+cordons to it. For host-installed `slurmd` and for external nodes, slurm-bridge
+drains the Slurm node when the Kubernetes node is cordoned.
+
 For DRA-backed devices, the bridge node controller records the stable device
 inventory in the Slurm node's `Extra` field. The hybrid node's `gres.conf` must
 provide matching `Name`, `Type`, and `Count` values. Other GRES entries are

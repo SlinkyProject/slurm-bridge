@@ -45,6 +45,14 @@ A managed node is a Kubernetes node with a corresponding Slurm node. This
 includes both [external and hybrid nodes](config.md#nodes); only hybrid nodes
 require a colocated `slurmd`.
 
+When a managed node is cordoned, the node controller drains its Slurm node, and
+it undrains the Slurm node at the uncordon. It only undrains drains that it set
+itself. A hybrid node whose `slurmd` runs in a slurm-operator NodeSet pod is the
+exception: slurm-operator drains those Slurm nodes itself, with the reason given
+on the Kubernetes node (see slurm-operator's NodeSet operations). The node
+controller recognizes them by the pod information that slurm-operator writes
+into the Slurm node's `Comment`.
+
 ### Node Registration and Partition Assignment
 
 The node controller supports dynamic node registration in Slurm through
@@ -112,8 +120,10 @@ sequenceDiagram
     end %% alt Node is managed
 
     alt Node is unschedulable
-      SWC->>SAPI: Drain Node
-      SAPI-->>SWC: Return Status
+      opt Slurm node is not from a slurm-operator NodeSet pod
+        SWC->>SAPI: Drain Node
+        SAPI-->>SWC: Return Status
+      end %% opt Slurm node is not from a slurm-operator NodeSet pod
     else
       SWC->>SAPI: Undrain Node
       SAPI-->>SWC: Return Status
