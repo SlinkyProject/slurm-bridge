@@ -61,6 +61,7 @@ func TestGangFailureEventTarget(t *testing.T) {
 		{"worker-d", "missing", failure, false},
 		{"worker-e", "workers", "pod group is unschedulable, insufficient eligible nodes", false},
 		{"worker-f", "workers", "pod group is unschedulable, 0/2 placements are available, first placement status: insufficient eligible nodes", false},
+		{"worker-g", "workers", "pod group is unschedulable, minCount (3) cannot be satisfied: 1 scheduled, 1 remaining, waiting for previous Bridge allocation to release resources", true},
 	} {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: tc.pod}, Spec: corev1.PodSpec{
 			SchedulingGroup: &corev1.PodSchedulingGroup{PodGroupName: ptr.To(tc.group)},

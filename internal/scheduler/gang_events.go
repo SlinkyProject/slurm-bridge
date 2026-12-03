@@ -24,7 +24,7 @@ var gangFailureWrappers = []string{
 // TODO: Have kube-scheduler record gang failures on the PodGroup upstream,
 // where it still knows which Pods failed individually.
 var gangSizeFailure = regexp.MustCompile(`^(?:` + strings.Join(gangFailureWrappers, "|") + `)*` +
-	`minCount \([0-9]+\) cannot be satisfied: [0-9]+ scheduled, [0-9]+ remaining$`)
+	`minCount \([0-9]+\) cannot be satisfied: [0-9]+ scheduled, [0-9]+ remaining(?:, .*)?$`)
 
 // The framework repeats a gang-size failure for each remaining Pod. Refer those
 // events to the group so the existing broadcaster aggregates them into a series.
