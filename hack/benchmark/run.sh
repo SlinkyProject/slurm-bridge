@@ -23,10 +23,16 @@ namespace="benchmark-${run_id}"
 artifacts="${ARTIFACTS_ROOT}/${run_id}"
 mkdir -p "$ARTIFACTS_ROOT"
 mkdir "$artifacts" # Refuse to overwrite a previous run.
-for file in nodes.yaml podgroup.yaml.tmpl kwok-stage.yaml; do
+template=podgroup.yaml.tmpl
+[[ -f "$CONFIG_DIR/$template" ]] || template=composite.yaml.tmpl
+for file in nodes.yaml "$template" kwok-stage.yaml; do
 	cp "$CONFIG_DIR/$file" "$artifacts/$file"
 done
 cp "${WORKLOAD:-$CONFIG_DIR/workload.yaml}" "$artifacts/workload.yaml"
+# RegisterObj submits each top-level document once per trace entry. Templates
+# that delegate Job creation to a controller retain the one-Job-per-entry check.
+jobs_per_submission=$(awk '/^kind:[[:space:]]*Job[[:space:]]*$/ {jobs++}
+ END {print jobs ? jobs : 1}' "$artifacts/$template")
 # Optional, so configuration bundles without DRA keep working.
 if [[ -f "$CONFIG_DIR/deviceclasses.yaml" ]]; then
 	cp "$CONFIG_DIR/deviceclasses.yaml" "$artifacts/deviceclasses.yaml"
@@ -37,11 +43,12 @@ echo "Run $run_id on $CONTEXT; artifacts: $artifacts"
 
 export BENCHMARK_NAMESPACE="$namespace"
 # Native -var expansion inserts YAML, so quote the absolute template path.
-BENCHMARK_TEMPLATE="$(jq -Rn --arg path "$artifacts/podgroup.yaml.tmpl" '$path | tojson' -r)"
+BENCHMARK_TEMPLATE="$(jq -Rn --arg path "$artifacts/$template" '$path | tojson' -r)"
 export BENCHMARK_TEMPLATE
 locked=false
 namespace_owned=false
 knavigator_pid=""
+slurm_log_pid=""
 kube() { kubectl --context "$CONTEXT" --request-timeout=30s "$@"; }
 slurm() { kube exec -n slurm slurm-controller-0 -c slurmctld -- "$@"; }
 run_workflow() {
@@ -58,20 +65,46 @@ run_workflow() {
 	)
 	exec "$KNAVIGATOR" "${args[@]}" "$@"
 }
+allocation_timeouts() {
+	awk '/Time limit exhausted for JobId=[0-9]/ {
+		sub(/^.*Time limit exhausted for JobId=/, "")
+		sub(/[^0-9].*$/, "")
+		ids[$0] = 1
+	} END {for (id in ids) count++; print count+0}' "$@"
+}
 report_progress() {
-	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json" || return
-	kube get pods -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/pods-live.json" || return
+	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json.tmp" || return
+	mv "$artifacts/jobs-live.json.tmp" "$artifacts/jobs-live.json" || return
+	kube get pods -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/pods-live.json.tmp" || return
+	mv "$artifacts/pods-live.json.tmp" "$artifacts/pods-live.json" || return
 	jq -n --argjson elapsed "$((SECONDS - started))" --slurpfile jobs "$artifacts/jobs-live.json" \
 		--slurpfile pods "$artifacts/pods-live.json" --slurpfile fleet "$artifacts/fleet.json" '
   def counts: {waiting: map(select(.state == "waiting")) | length,
-   active: map(select(.state == "active")) | length, completed: map(select(.state == "completed")) | length};
+   active: map(select(.state == "active")) | length, failed: map(select(.state == "failed")) | length,
+   completed: map(select(.state == "completed")) | length};
   def gpus: [.[] | .spec.containers[].resources.requests |
    (.["nvidia.com/gpu"] // 0 | tonumber) + (.["deviceclass.resource.kubernetes.io/gpu.nvidia.com"] // 0 | tonumber)] | add // 0;
-  [$pods[0].items[] | select((.spec.nodeName // "") != "") | .metadata.ownerReferences[] | select(.kind == "Job") | .uid] |
-   group_by(.) | map({key: .[0], value: length}) | from_entries as $bound |
+  # Indexed Jobs can retain multiple attempts for an index. Union observed placements
+  # with completedIndexes, which also covers succeeded pods that have been removed.
+  def placed($pods):
+   if .spec.completionMode == "Indexed" then
+    [((.status.completedIndexes // "") | split(",")[] | select(length > 0) |
+      split("-") | map(tonumber) | range(.[0]; .[-1] + 1) | tostring),
+     ($pods[].index // empty)] | unique | length
+   else
+    ($pods | map(select(.succeeded)) | length) as $succeeded |
+    ($pods | length) - $succeeded + ([$succeeded, (.status.succeeded // 0)] | max)
+   end;
+  [$pods[0].items[] | select((.spec.nodeName // "") != "" and .status.phase != "Failed") |
+   select(.metadata.deletionTimestamp == null or .status.phase == "Succeeded") |
+   . as $pod | .metadata.ownerReferences[]? | select(.kind == "Job") |
+   {job: .uid, index: $pod.metadata.annotations["batch.kubernetes.io/job-completion-index"],
+    succeeded: ($pod.status.phase == "Succeeded")}] |
+   group_by(.job) | map({key: .[0].job, value: .}) | from_entries as $bound |
   [$jobs[0].items[] | (.spec.completions // 1) as $size | {size: $size, state:
-   (if (.status.succeeded // 0) >= $size then "completed"
-    elif ($bound[.metadata.uid] // 0) >= $size then "active" else "waiting" end)}] as $jobs |
+   (if any(.status.conditions[]?; (.type == "Failed" or .type == "FailureTarget") and .status == "True") then "failed"
+    elif (.status.succeeded // 0) >= $size then "completed"
+    elif placed($bound[.metadata.uid] // []) >= $size then "active" else "waiting" end)}] as $jobs |
   [$pods[0].items[] | select((.spec.nodeName // "") != "" and .status.phase != "Succeeded" and .status.phase != "Failed")] as $occupied |
   ([$fleet[0].items[].status.allocatable["nvidia.com/gpu"] | tonumber] | add) as $capacity |
   ($jobs | counts) + {elapsed_seconds: $elapsed, submitted: ($jobs | length),
@@ -80,10 +113,11 @@ report_progress() {
    running_gpus: ([$occupied[] | select(.status.phase == "Running")] | gpus),
    busy_nodes: ([$occupied[].spec.nodeName] | unique | length), total_nodes: ($fleet[0].items | length),
    jobs_by_size: ($jobs | group_by(.size) | map({size: .[0].size} + counts))}
- ' >"$artifacts/progress.json" || return
-	jq -r '"Benchmark progress: elapsed=\(.elapsed_seconds)s submitted=\(.submitted) waiting=\(.waiting) active=\(.active) completed=\(.completed)",
+ ' >"$artifacts/progress.json.tmp" || return
+	mv "$artifacts/progress.json.tmp" "$artifacts/progress.json" || return
+	jq -r '"Benchmark progress: elapsed=\(.elapsed_seconds)s submitted=\(.submitted) waiting=\(.waiting) active=\(.active) completed=\(.completed) failed=\(.failed)",
   "  GPU occupancy: \(.occupied_gpus)/\(.total_gpus) (\(.gpu_occupancy_percent)%); running requests=\(.running_gpus); nodes busy=\(.busy_nodes)/\(.total_nodes)",
-  (.jobs_by_size[] | "  \(.size)-pod jobs: waiting=\(.waiting) active=\(.active) completed=\(.completed)")
+  (.jobs_by_size[] | "  \(.size)-pod jobs: waiting=\(.waiting) active=\(.active) completed=\(.completed) failed=\(.failed)")
  ' "$artifacts/progress.json" | tee -a "$artifacts/progress.log"
 }
 report_progress_best_effort() {
@@ -98,6 +132,7 @@ report_progress_best_effort() {
 		fi
 	done
 	echo 'warning: skipping progress report after three failed attempts' >&2
+	return 1
 }
 wait_idle() {
 	local deadline=$((SECONDS + ${1:-1200}))
@@ -116,6 +151,7 @@ wait_idle() {
 	return 1
 }
 diagnostics() {
+	kube get jobs -n "$namespace" -o json >"$artifacts/jobs-final.json" || true
 	kube get pods -n "$namespace" -o json >"$artifacts/pods-final.json" || true
 	kube get events -n "$namespace" -o json >"$artifacts/events-final.json" || true
 	slurm scontrol show jobs --json=v0.0.44 >"$artifacts/slurm-jobs.json" || true
@@ -125,7 +161,7 @@ diagnostics() {
 	done
 }
 finish() {
-	local status=$?
+	local status=$? timeouts=0
 	trap - EXIT INT TERM
 	[[ -z $knavigator_pid ]] || {
 		kill "$knavigator_pid" 2>/dev/null || true
@@ -139,6 +175,24 @@ finish() {
 				status=1
 				slurm scancel --partition=slurm-bridge --full || true
 			}
+		fi
+		if [[ -n $slurm_log_pid ]]; then
+			# An allocation can expire while namespace deletion or wait_idle is in progress.
+			if ! kill -0 "$slurm_log_pid" 2>/dev/null; then
+				echo 'FAIL: Slurm log stream ended before cleanup finished' >&2
+				status=1
+			fi
+			kill "$slurm_log_pid" 2>/dev/null || true
+			wait "$slurm_log_pid" 2>/dev/null || true
+			kube logs -n slurm slurm-controller-0 -c logfile --since-time="$workload_start" >"$artifacts/slurm-controller-final.log" || status=1
+			if timeouts=$(allocation_timeouts "$artifacts/slurm-controller.log" "$artifacts/slurm-controller-final.log"); then
+				echo "Observed Slurm allocation timeouts: $timeouts"
+				((timeouts == 0)) || status=1
+			else
+				echo 'FAIL: could not count Slurm allocation timeouts' >&2
+				timeouts=null
+				status=1
+			fi
 		fi
 		kube delete namespace slurm-bridge-benchmark-lock --wait=false || status=1
 	fi
@@ -154,8 +208,15 @@ finish() {
 			"Simulated GPU utilization: \(.gpu_utilization * 100 | decimal)%",
 			"Job wait (wall): mean \(.job_wait_sec.mean / $speedup | decimal)s; p95 \(.job_wait_sec.p95 / $speedup | decimal)s; max \(.job_wait_sec.max / $speedup | decimal)s"
 		' "$artifacts/results.json" | tee "$artifacts/summary.txt" || status=1
+	elif [[ -s "$artifacts/progress.json" ]]; then
+		jq -r --argjson status "$status" '
+			"Benchmark result: \(if $status == 0 then "PASS" else "FAIL" end)",
+			"Latest workload snapshot: \(.elapsed_seconds)s; submitted: \(.submitted)",
+			"Jobs: completed=\(.completed) failed=\(.failed) active=\(.active) waiting=\(.waiting)"
+		' "$artifacts/progress.json" | tee "$artifacts/summary.txt" || status=1
 	fi
-	jq -n --argjson status "$status" '{exit_code: $status, passed: ($status == 0)}' >"$artifacts/run-result.json"
+	jq -n --argjson status "$status" --argjson timeouts "$timeouts" \
+		'{exit_code: $status, passed: ($status == 0), observed_allocation_timeouts: $timeouts}' >"$artifacts/run-result.json"
 	echo "Benchmark exit status: $status; artifacts: $artifacts"
 	exit "$status"
 }
@@ -165,6 +226,9 @@ trap 'exit 143' TERM
 
 kube get deployment kwok-controller -n kube-system >/dev/null
 kube get --raw /apis/scheduling.k8s.io/v1beta1 | jq -e '.resources[] | select(.name == "podgroups")' >/dev/null
+if grep -Eq '^[[:space:]]*kind:[[:space:]]*CompositePodGroup([[:space:]]|$)' "$artifacts/$template"; then
+	kube get --raw /apis/scheduling.k8s.io/v1alpha3 | jq -e '.resources[] | select(.name == "compositepodgroups")' >/dev/null
+fi
 # The shared virtual-nodes Helm release requires exclusive ownership of a
 # dedicated benchmark cluster. A second invocation fails without deleting work.
 kube create namespace slurm-bridge-benchmark-lock || {
@@ -206,30 +270,38 @@ wait_idle
 kube create namespace "$namespace"
 namespace_owned=true
 started=$SECONDS
+workload_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+kubectl --context "$CONTEXT" logs --follow -n slurm slurm-controller-0 -c logfile \
+	--since-time="$workload_start" >"$artifacts/slurm-controller.log" &
+slurm_log_pid=$!
 run_workflow "$artifacts/workload.yaml" -speedup "$SPEEDUP" -results "$artifacts" -results.timeout "$TIMEOUT" > >(tee "$artifacts/knavigator.log") 2>&1 &
 knavigator_pid=$!
 next_report=$SECONDS
 while kill -0 "$knavigator_pid" 2>/dev/null; do
 	if ((SECONDS >= next_report)); then
 		next_report=$((SECONDS + 60))
-		report_progress_best_effort
+		if report_progress_best_effort && jq -e '.failed > 0' "$artifacts/progress.json" >/dev/null; then
+			echo 'FAIL: benchmark workloads failed' >&2
+			exit 1
+		fi
 	fi
 	sleep 1
 done
 wait "$knavigator_pid"
 knavigator_pid=""
-report_progress_best_effort
+report_progress_best_effort || true
 jq -e '([.jobs_by_gang_size[].complete] | add) == .jobs' "$artifacts/results.json"
 # Pod observations can finish before the Job controller records its outcome.
 deadline=$((SECONDS + 60))
 while true; do
-	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json"
+	kube get jobs -n "$namespace" -l app.kubernetes.io/managed-by=knavigator -o json >"$artifacts/jobs-live.json.tmp"
+	mv "$artifacts/jobs-live.json.tmp" "$artifacts/jobs-live.json"
 	if jq -e 'any(.items[].status.conditions[]?; (.type == "Failed" or .type == "FailureTarget") and .status == "True")' "$artifacts/jobs-live.json" >/dev/null; then
 		jq -r '.items[] | select(any(.status.conditions[]?; (.type == "Failed" or .type == "FailureTarget") and .status == "True")) | "FAIL: Job \(.metadata.name) failed"' "$artifacts/jobs-live.json" >&2
 		exit 1
 	fi
-	if jq -e --slurpfile results "$artifacts/results.json" '
-  (.items | length) == $results[0].jobs and
+	if jq -e --argjson per_submission "$jobs_per_submission" --slurpfile results "$artifacts/results.json" '
+  (.items | length) == ($results[0].jobs * $per_submission) and
   all(.items[]; any(.status.conditions[]?; .type == "Complete" and .status == "True"))
  ' "$artifacts/jobs-live.json" >/dev/null; then
 		break
@@ -240,5 +312,5 @@ while true; do
 	fi
 	sleep 2
 done
-echo 'PASS: all benchmark workloads completed'
+echo 'All benchmark workloads completed'
 # EXIT captures diagnostics and verifies cleanup releases every Slurm allocation.
