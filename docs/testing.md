@@ -284,11 +284,15 @@ Node leases (default 16) or `KWOK_NODE_STAGE_WORKERS` for Node stages (default
 Workflow YAML settings accept `${ENV_VAR:-default}`, for example
 `BENCHMARK_INFERENCE_JOBS=60 BENCHMARK_TRAINING_JOBS=20 make benchmark`. Set
 `BENCHMARK_CONFIG_DIR` to a checked-out configuration bundle (including from the
-CI repo): `nodes.yaml`, `workload.yaml`, `podgroup.yaml.tmpl`, and
-`kwok-stage.yaml`. `BENCHMARK_WORKLOAD=/path/to/workload.yaml` replaces only the
-workload. Its RegisterObj task uses `${BENCHMARK_TEMPLATE}` for the copied pod
-template; `${BENCHMARK_NAMESPACE}` is assigned per run. The default fleet uses
-the existing two-rack Slurm topology. The script forwards referenced environment
+CI repo): `nodes.yaml`, `workload.yaml`, `podgroup.yaml.tmpl` (or
+`composite.yaml.tmpl` for a composite workload), and `kwok-stage.yaml`. A
+composite template can declare a Job for each child PodGroup. Label each Job and
+its pods with `app.kubernetes.io/managed-by: knavigator` so the runner can track
+them and verify that every child Job completes.
+`BENCHMARK_WORKLOAD=/path/to/workload.yaml` replaces only the workload. Its
+RegisterObj task uses `${BENCHMARK_TEMPLATE}` for the copied pod template;
+`${BENCHMARK_NAMESPACE}` is assigned per run. The default fleet uses the
+existing two-rack Slurm topology. The script forwards referenced environment
 values through knavigator’s native `-var` option and saves them with the YAML.
 
 `BENCHMARK_SPEEDUP` scales arrivals and pod runtime together. KWOK completes
