@@ -122,6 +122,9 @@ checks further progress and a fresh reconciler. Restart loses the queue and
 cooldown cache but reconstructs events from Pod and synchronized Slurm startup
 lists.
 
+A native gang that loses quorum before binding must release any nodes assigned
+to its recorded PodGroup.
+
 Only the injected transport error is retryable. Unexpected errors fail the
 campaign, including errors joined with an injected error. A failure to converge
 must be investigated as a controller defect or an explicit missing recovery

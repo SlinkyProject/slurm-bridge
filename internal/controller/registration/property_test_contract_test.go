@@ -141,7 +141,7 @@ var registrationContract = controllercheck.Contract[registrationState]{
 						other = true
 					}
 				}
-				if !other && allocationNeededAtEffect(e, key, s.Allocations) {
+				if !other && allocationNeededAtEffect(e, target, key, s.Allocations) {
 					return fmt.Errorf("canceled job %d without an unfinished survivor for %s", e.JobID, key)
 				}
 			}
@@ -198,7 +198,32 @@ var registrationContract = controllercheck.Contract[registrationState]{
 	},
 	Eventually: []controllercheck.Rule[registrationState]{
 		{Name: "registered", Statement: "each complete quorum without a canceled bound member has one unfinished allocation with correct labels and no registration gate", Check: checkRegistered},
+		{Name: "lost-gang-releases-nodes", Statement: "a started native gang with no bound survivor releases its nodes after losing quorum", Check: checkLostGangReleased},
 	},
+}
+
+func checkLostGangReleased(s registrationState) error {
+	for _, job := range s.Jobs {
+		if !slices.Contains(ptr.Deref(job.JobState, nil), api.V0044JobInfoJobStateRUNNING) || ptr.Deref(job.Nodes, "") == "" {
+			continue
+		}
+		info, err := worldIdentity(job)
+		if err != nil {
+			return err
+		}
+		if info.PodGroup == nil || info.CompositePodGroup != nil {
+			continue
+		}
+		for _, allocation := range s.Allocations {
+			if allocation.GangMinCount == 0 || info.PodGroup.Key() != allocation.Key {
+				continue
+			}
+			if !allocationNeeded(s.Pods, job, allocation) {
+				return fmt.Errorf("gang %s lost quorum but job %d still holds nodes %s", allocation.Key, *job.JobId, *job.Nodes)
+			}
+		}
+	}
+	return nil
 }
 
 func checkSurvivorPreference(s registrationState) error {
@@ -214,7 +239,7 @@ func checkSurvivorPreference(s registrationState) error {
 		if err != nil {
 			return err
 		}
-		if !allocationNeededAtEffect(e, key, s.Allocations) {
+		if !allocationNeededAtEffect(e, target, key, s.Allocations) {
 			continue
 		}
 		best, bestLeader := -1, int32(0)
@@ -240,32 +265,45 @@ func checkSurvivorPreference(s registrationState) error {
 
 // The cancellation oracle uses workload intent and Pods captured at the effect,
 // independent of the controller's current-membership implementation.
-func allocationNeededAtEffect(e registrationEffect, key string, allocations []worldAllocation) bool {
+func allocationNeededAtEffect(e registrationEffect, job api.V0044JobInfo, key string, allocations []worldAllocation) bool {
 	if e.BeforePods == nil {
-		return true
-	} // Synthetic duplicate-policy fixtures.
-	needed := false
+		return true // Synthetic duplicate-policy fixtures.
+	}
 	for _, allocation := range allocations {
-		if allocation.Key != key {
-			continue
-		}
-		for _, component := range allocation.Components {
-			for _, pod := range e.BeforePods {
-				if !slices.Contains(component, externaljobinfo.PodKey(&pod)) {
-					continue
-				}
-				if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed || pod.DeletionTimestamp != nil && pod.Spec.NodeName == "" {
-					// A lost LWS member releases its whole replica group.
-					if pod.Labels[lwsv1.SetNameLabelKey] != "" {
-						return false
-					}
-					continue
-				}
-				needed = true
-			}
+		if allocation.Key == key {
+			return allocationNeeded(e.BeforePods, job, allocation)
 		}
 	}
-	return needed
+	return false
+}
+
+func allocationNeeded(pods []corev1.Pod, job api.V0044JobInfo, allocation worldAllocation) bool {
+	remaining := 0
+	bound := false
+	for _, component := range allocation.Components {
+		for _, pod := range pods {
+			if !slices.Contains(component, externaljobinfo.PodKey(&pod)) {
+				continue
+			}
+			if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed || pod.DeletionTimestamp != nil && pod.Spec.NodeName == "" {
+				// A lost LWS member releases its whole replica group.
+				if pod.Labels[lwsv1.SetNameLabelKey] != "" {
+					return false
+				}
+				continue
+			}
+			remaining++
+			bound = bound || pod.Spec.NodeName != "" || pod.Status.Phase == corev1.PodRunning
+		}
+	}
+	if allocation.GangMinCount > 0 && !bound && ptr.Deref(job.Nodes, "") != "" && slices.Contains(ptr.Deref(job.JobState, nil), api.V0044JobInfoJobStateRUNNING) {
+		// Legacy records have no group identity to verify against the live PodGroup.
+		info, err := worldIdentity(job)
+		if err == nil && info.PodGroup != nil && info.PodGroup.Key() == allocation.Key {
+			return remaining >= allocation.GangMinCount
+		}
+	}
+	return remaining > 0
 }
 
 func worldJobByID(jobs []api.V0044JobInfo, id int32) (api.V0044JobInfo, error) {
