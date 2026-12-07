@@ -142,6 +142,45 @@ func releasable(pods []corev1.Pod) bool {
 	})
 }
 
+// A native gang with assigned Slurm nodes but no bound Pod can give them back once
+// too few members of the submitted batch remain to start it.
+func (r *Reconciler) canRelease(ctx context.Context, reader client.Reader, job slurmjob.RegisteredJob, pods []corev1.Pod) (bool, error) {
+	if releasable(pods) {
+		return true, nil
+	}
+	if job.Nodes == "" || job.Pending || job.Finished {
+		return false, nil
+	}
+	info := job.Ownership()
+	group := info.PodGroup
+	if group == nil || group.APIGroup != "scheduling.k8s.io" || info.CompositePodGroup != nil || job.HetJobId != 0 || r.workloadAPI == nil {
+		return false, nil
+	}
+	batch := slurmjob.IndexAllocationPods([]slurmjob.RegisteredJob{job})
+	remaining := 0
+	for i := range pods {
+		pod := &pods[i]
+		if podReadyForCleanup(pod) {
+			continue
+		}
+		if pod.Spec.NodeName != "" || pod.Status.Phase == corev1.PodRunning {
+			return false, nil
+		}
+		if batch.Contains(pod, job.JobId) {
+			remaining++
+		}
+	}
+	if remaining >= len(info.Pods) {
+		return false, nil
+	}
+	pg := &slurmjobir.PodGroup{TypeMeta: r.workloadAPI.PodGroupTypeMeta}
+	if err := reader.Get(ctx, groupKey(*group).objectKey(), pg); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	gang := pg.Spec.SchedulingPolicy.Gang
+	return pg.UID == group.UID && gang != nil && remaining < int(gang.MinCount), nil
+}
+
 // liveJob is used only at destructive boundaries. Missing jobs are released;
 // unknown states and transport errors must retain finalizers and claims.
 func (r *Reconciler) liveJob(ctx context.Context, id int32) (*api.V0044JobInfo, error) {
@@ -186,7 +225,12 @@ func (r *Reconciler) releaseComponent(ctx context.Context, cached slurmjob.Regis
 		return false, fmt.Errorf("ownership changed for job %d", cached.JobId)
 	}
 	members, err := r.componentMembers(ctx, r.liveMembers(), cached)
-	if err != nil || !releasable(members) {
+	if err != nil {
+		return false, err
+	}
+	cached.ExternalJob = live
+	ok, err := r.canRelease(ctx, r.liveMembers(), cached, members)
+	if err != nil || !ok {
 		return false, err
 	}
 	if live.HetJobId != 0 && (live.Pending || live.HetJobOffset == 0) {
@@ -270,14 +314,18 @@ func (r *Reconciler) reconcileLifecycle(ctx context.Context, key Request, pods [
 			released[job.JobId] = true
 			continue
 		}
-		if !releasable(current) && !job.Finished {
+		canRelease, err := r.canRelease(ctx, r.cachedMembers(), job, current)
+		if err != nil {
+			return false, err
+		}
+		if !canRelease && !job.Finished {
 			continue
 		}
 		released[job.JobId], err = r.releaseComponent(ctx, job)
 		if err != nil {
 			return false, err
 		}
-		if !released[job.JobId] && releasable(current) {
+		if !released[job.JobId] && canRelease {
 			waiting = true
 		}
 	}
