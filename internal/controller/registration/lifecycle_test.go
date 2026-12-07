@@ -554,7 +554,7 @@ func TestLifecyclePendingCompositeLeaves(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			released, err := f.r.releaseComponent(t.Context(), first)
+			released, err := f.r.releaseComponent(t.Context(), first, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -702,7 +702,7 @@ func TestLifecycleReleaseReadsGroupMembersFromIndex(t *testing.T) {
 				return c.List(ctx, list, opts...)
 			}})
 
-			released, err := f.r.releaseComponent(t.Context(), f.jobs[0])
+			released, err := f.r.releaseComponent(t.Context(), f.jobs[0], f.jobs[0].Ownership().PodGroup)
 			if err != nil {
 				t.Fatal(err)
 			}
