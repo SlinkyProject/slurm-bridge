@@ -159,6 +159,9 @@ func TestRegisterPodGroupNextBatch(t *testing.T) {
 
 func TestUnboundGangReleaseAfterMemberLoss(t *testing.T) {
 	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	workloadAPI, err := slurmjobir.RegisterWorkloadAPIVersion(scheme, slurmjobir.WorkloadAPIVersionV1Beta1)
 	if err != nil {
 		t.Fatal(err)
@@ -187,13 +190,12 @@ func TestUnboundGangReleaseAfterMemberLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := kubefake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build()
-	r := &Reconciler{workloadAPI: workloadAPI}
 	bound := submitted[0].DeepCopy()
 	bound.Spec.NodeName = "worker"
 	deleting := submitted[1].DeepCopy()
 	now := metav1.Now()
 	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{wellknown.FinalizerScheduler}
 	replacement := submitted[2].DeepCopy()
 	replacement.UID = "replacement-uid"
 	for _, tc := range []struct {
@@ -208,9 +210,18 @@ func TestUnboundGangReleaseAfterMemberLoss(t *testing.T) {
 		{"bound survivor still uses allocation", []corev1.Pod{*bound}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := r.canRelease(t.Context(), reader, job, tc.current)
+			objects := []client.Object{group}
+			for i := range tc.current {
+				pod := tc.current[i].DeepCopy()
+				pod.Spec.SchedulerName = schedulerName
+				pod.Spec.SchedulingGroup = &corev1.PodSchedulingGroup{PodGroupName: ptr.To(group.Name)}
+				objects = append(objects, pod)
+			}
+			reader := kubefake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+			r := &Reconciler{Client: reader, workloadAPI: workloadAPI, schedulerName: schedulerName}
+			_, got, err := r.readComponent(t.Context(), reader, job, info.PodGroup)
 			if err != nil || got != tc.release {
-				t.Fatalf("canRelease() = %v, %v; want %v", got, err, tc.release)
+				t.Fatalf("release = %v, %v; want %v", got, err, tc.release)
 			}
 		})
 	}
