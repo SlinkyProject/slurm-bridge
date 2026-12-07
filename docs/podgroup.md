@@ -7,6 +7,7 @@
 - [Built-in PodGroup](#built-in-podgroup)
   - [Table of Contents](#table-of-contents)
   - [Overview](#overview)
+  - [Field handling](#field-handling)
   - [Upgrading from Kubernetes 1.36 to 1.37](#upgrading-from-kubernetes-136-to-137)
 
 <!-- mdformat-toc end -->
@@ -63,11 +64,6 @@ those templates. Pods opt in with **`spec.schedulingGroup.podGroupName`**
 pointing at their **`PodGroup`**. For a **Gang** policy, `slurm-bridge` groups
 pods by scheduling group and applies the same external-job flow as other
 co-scheduled workload types, including the `minCount` check.
-
-The bridge rejects PodGroups with non-empty
-`spec.schedulingConstraints.topology` or `spec.resourceClaims`. Use Slurm
-partitions or constraints for placement and DeviceClass extended resources on
-Pods for DRA devices.
 
 For a **Basic** policy, pods follow their normal owner-based scheduling path.
 Jobs and standalone Pods receive independent Slurm allocations, while
@@ -164,6 +160,37 @@ are deprecated. They still apply as defaults, in the order **selected controller
 A Workload may define several `podGroupTemplates`, each producing a runtime
 PodGroup. Each gang submits a separate Slurm external job, with a distinct job
 ID on its Pods.
+
+## Field handling
+
+| PodGroup field                        | How Slurm-bridge uses it                                                                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `metadata.name`                       | Default Slurm job name for a gang.                                                                                                    |
+| `metadata.annotations`                | Deprecated source of Slurm job defaults. Set [Slurm job annotations](workload.md#annotations) on the Pods through their Pod template. |
+| `spec.schedulingPolicy.gang.minCount` | Quorum for gang scheduling. The gang needs at least this many Pods.                                                                   |
+| `spec.schedulingPolicy.gang`          | Groups Pods into a single Slurm job, subject to any parent CompositePodGroup policy.                                                  |
+| `spec.schedulingPolicy.basic`         | Uses the normal owner-based scheduling path for each Pod, subject to any parent CompositePodGroup policy.                             |
+| `spec.workloadRef`                    | Reads default Slurm job annotations from the referenced Workload on Kubernetes 1.37. This annotation lookup is deprecated.            |
+| `spec.podGroupTemplateRef`            | Reads default Slurm job annotations from the referenced Workload on Kubernetes 1.36. This annotation lookup is deprecated.            |
+| `spec.parentCompositePodGroupName`    | Used when building a CompositePodGroup hierarchy and checking readiness.                                                              |
+| `spec.schedulingConstraints.topology` | A nonempty value prevents the bridge from scheduling the group. Use Slurm partitions or constraints for placement.                    |
+| `spec.resourceClaims`                 | A nonempty value prevents the bridge from scheduling the group. Request devices through DeviceClass extended resources on Pods.       |
+| `spec.disruptionMode`                 | Unused by Slurm-bridge.                                                                                                               |
+| `spec.priorityClassName`              | Unused by Slurm-bridge.                                                                                                               |
+| `spec.priority`                       | Unused by Slurm-bridge.                                                                                                               |
+| `spec.preemptionPolicy`               | Unused by Slurm-bridge.                                                                                                               |
+| `status.conditions`                   | Records the PodGroup's scheduling status.                                                                                             |
+| `status.resourceClaimStatuses`        | Unused by Slurm-bridge.                                                                                                               |
+
+Once a gang meets quorum, Slurm-bridge sizes the job for the eligible pending
+Pods present at submission. Each submission fixes the job's size and membership.
+
+On Kubernetes 1.36, `minCount` is immutable. On Kubernetes 1.37, Slurm-bridge
+uses the updated quorum on subsequent checks. Lowering it can make a waiting
+gang eligible for submission. Raising it above the size of a submitted batch can
+trigger cancellation if the scheduler rechecks the batch and confirms the
+shortfall. See
+[Scaling and failure behavior](workload.md#scaling-and-failure-behavior).
 
 ## Upgrading from Kubernetes 1.36 to 1.37
 
