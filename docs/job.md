@@ -9,6 +9,7 @@
   - [Overview](#overview)
   - [Field handling](#field-handling)
   - [Deadlines](#deadlines)
+  - [Gang retries and completion](#gang-retries-and-completion)
   - [Suspension and recovery](#suspension-and-recovery)
 
 <!-- mdformat-toc end -->
@@ -34,9 +35,9 @@ The fields below follow the Kubernetes 1.38 [JobSpec][job-spec] and
 | `spec.template`                                                           | Pod resource requests and limits, including supported devices, determine the Slurm request. Set the scheduler on the Pod template and put Slurm annotations in `spec.template.metadata.annotations`.                                                                                                                                                         |
 | `spec.scheduling`                                                         | With `WorkloadWithJob` enabled, the Job controller expresses Basic or Gang policy through a runtime PodGroup. The bridge applies the group's policy and quorum. Nonempty group topology constraints and shared resource claims make its Pods unschedulable. The bridge has no Slurm mapping for group disruption mode. See [Built-in PodGroup](podgroup.md). |
 | `spec.activeDeadlineSeconds`                                              | Kubernetes enforces the deadline across all Pods and retries. For ordinary Job Pods, the bridge also uses it as the default Slurm [time limit](#deadlines).                                                                                                                                                                                                  |
-| `spec.backoffLimit`, `spec.backoffLimitPerIndex`, `spec.maxFailedIndexes` | Kubernetes applies the overall and per-index failure budgets. A replacement Pod needs scheduling again.                                                                                                                                                                                                                                                      |
-| `spec.podFailurePolicy`, `spec.successPolicy`                             | The Job controller matches exit codes and Pod conditions to failure actions, and evaluates successful indexes. With the Kubernetes 1.38 `PodFailurePolicyName` gate, a named `FailJob` rule appears in the failure message. Slurm Bridge follows the resulting Pod lifecycle.                                                                                |
-| `spec.suspend`, `spec.podReplacementPolicy`                               | Kubernetes stops or resumes Pod creation and controls when replacements may appear. Slurm allocation cleanup is asynchronous.                                                                                                                                                                                                                                |
+| `spec.backoffLimit`, `spec.backoffLimitPerIndex`, `spec.maxFailedIndexes` | Kubernetes counts failures across the Job or per index. Exceeding `maxFailedIndexes` terminates remaining Pods. A permitted retry can still wait for [gang quorum](#gang-retries-and-completion).                                                                                                                                                            |
+| `spec.podFailurePolicy`, `spec.successPolicy`                             | The Job controller matches exit codes and Pod conditions to failure actions, and evaluates successful indexes. With the Kubernetes 1.38 `PodFailurePolicyName` gate, a named `FailJob` rule appears in the failure message. Meeting the success policy or matching a `FailJob` rule terminates remaining Pods.                                               |
+| `spec.suspend`, `spec.podReplacementPolicy`                               | Suspending a Job deletes its active Pods. Replacement policy controls when Kubernetes creates a new Pod. A new Pod cannot take a departed member's place in a submitted allocation.                                                                                                                                                                          |
 | `spec.selector`, `spec.manualSelector`, `spec.managedBy`                  | These control Job membership and controller ownership in Kubernetes. The bridge uses the Pod's controller owner reference to find the Job.                                                                                                                                                                                                                   |
 | `spec.ttlSecondsAfterFinished`, `status`                                  | Kubernetes records conditions, indexes and Pod counts, and handles TTL deletion. The bridge can release finished Pods' allocations before the Job object is deleted.                                                                                                                                                                                         |
 
@@ -54,12 +55,34 @@ PodGroups skip this translation.
 To set a Slurm time limit explicitly, put `slurmjob.slinky.slurm.net/timelimit`
 in `spec.template.metadata.annotations`. Its value overrides the derived limit.
 
+## Gang retries and completion
+
+Slurm Bridge records the member Pod UIDs when it submits a gang. For example, in
+a four-index Job with `minCount: 4`, three indexes can succeed and one can fail.
+Even if the Job has retries left, the replacement has a new UID. It waits for
+the old allocation to finish, then needs four eligible Pods for a new
+allocation. With only one index left to run, the Job can stay pending.
+
+`podFailurePolicy` actions such as `Ignore` and `Count` affect the retry budget.
+`FailIndex` stops retries for that index. `podReplacementPolicy` controls when a
+replacement appears. `TerminatingOrFailed` can create it while the old Pod is
+terminating, and `Failed` waits for a terminal failure. Both require a new
+allocation. A Job with `podFailurePolicy` uses `Failed`.
+
+When `successPolicy` is met, a `FailJob` rule matches, or a Job-wide failure
+limit is exceeded, Kubernetes terminates the Job's remaining Pods. A
+single-component gang keeps its full Slurm allocation while any bound member is
+still active. In a running heterogeneous Slurm job, the bridge can release a
+finished nonzero component while other components continue running.
+
 ## Suspension and recovery
 
-Suspending an active Job causes Kubernetes to delete its active Pods. Pending
-allocations are cancelled during cleanup. Bound Pods can take time to terminate
-and release resources. On resume, Kubernetes resets the Job's deadline clock and
-creates new Pods, which request fresh allocations.
+Suspending a Job deletes its active Pods. If two Jobs share a gang allocation,
+bound Pods from the other Job can keep the allocation running. The bridge
+cancels a pending allocation once all its member Pods have finished or been
+deleted, or are marked for deletion before binding. On resume, Kubernetes resets
+the Job's deadline clock and creates new Pods. A resumed gang must meet quorum
+again for a fresh allocation.
 
 If Slurm preempts a running allocation, the bridge deletes its non-terminal
 bound Pods. Under the default Job failure policy this can consume a retry, so a
