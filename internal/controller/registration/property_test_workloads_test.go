@@ -29,8 +29,9 @@ import (
 // Every generated gang requires all its original members. Deletion can remove
 // quorum; the world does not run workload controllers to replace missing Pods.
 type worldAllocation struct {
-	Key        string
-	Components [][]string
+	GangMinCount int
+	Key          string
+	Components   [][]string
 }
 
 func worldPodSet(keys []string) string {
@@ -98,6 +99,9 @@ func (w *registrationWorld) create(rt *rapid.T) error {
 	}
 	for replica := range replicas {
 		allocation := worldAllocation{}
+		if kind == "PodGroup" {
+			allocation.GangMinCount = size
+		}
 		if kind == "PodGroup" || kind == "CompositePodGroup" {
 			allocation.Key = (externaljobinfo.GroupIdentity{APIGroup: "scheduling.k8s.io", Kind: kind, Namespace: meta.Namespace, Name: rootName, UID: meta.UID}).Key()
 		}

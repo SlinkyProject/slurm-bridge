@@ -44,7 +44,7 @@ func (c membershipClient) List(ctx context.Context, obj client.ObjectList, opts 
 }
 
 // componentMembers retains recorded members and already-published or bound Pods.
-func (r *Reconciler) componentMembers(ctx context.Context, reader client.Reader, job slurmjob.RegisteredJob) ([]corev1.Pod, error) {
+func (r *Reconciler) componentMembers(ctx context.Context, reader client.Reader, job slurmjob.RegisteredJob, membership slurmjob.AllocationPodIndex) ([]corev1.Pod, error) {
 	info := job.Ownership()
 	members := make(map[string]corev1.Pod)
 	add := func(pods []corev1.Pod) {
@@ -54,7 +54,6 @@ func (r *Reconciler) componentMembers(ctx context.Context, reader client.Reader,
 			}
 		}
 	}
-	membership := slurmjob.IndexAllocationPods([]slurmjob.RegisteredJob{job})
 	addGroup := func(pods []corev1.Pod) {
 		for _, pod := range pods {
 			if membership.Contains(&pod, job.JobId) || pod.Spec.NodeName != "" || pod.Labels[wellknown.LabelExternalJobId] == strconv.Itoa(int(job.JobId)) {
@@ -142,6 +141,45 @@ func releasable(pods []corev1.Pod) bool {
 	})
 }
 
+// readComponent returns the current Pods and whether their Slurm allocation can be released.
+func (r *Reconciler) readComponent(ctx context.Context, reader client.Reader, job slurmjob.RegisteredJob, gang *externaljobinfo.GroupIdentity) ([]corev1.Pod, bool, error) {
+	batch := slurmjob.IndexAllocationPods([]slurmjob.RegisteredJob{job})
+	pods, err := r.componentMembers(ctx, reader, job, batch)
+	if err != nil {
+		return nil, false, err
+	}
+	if releasable(pods) {
+		return pods, true, nil
+	}
+	if gang == nil || job.HetJobId != 0 || job.Nodes == "" || job.Pending || job.Finished {
+		return pods, false, nil
+	}
+
+	// A bound survivor still uses the nodes. Only members of this submission count toward quorum.
+	remaining := 0
+	for i := range pods {
+		pod := &pods[i]
+		if podReadyForCleanup(pod) {
+			continue
+		}
+		if pod.Spec.NodeName != "" || pod.Status.Phase == corev1.PodRunning {
+			return pods, false, nil
+		}
+		if batch.Contains(pod, job.JobId) {
+			remaining++
+		}
+	}
+	if remaining >= len(job.Ownership().Pods) {
+		return pods, false, nil
+	}
+	pg := &slurmjobir.PodGroup{TypeMeta: r.workloadAPI.PodGroupTypeMeta}
+	if err := reader.Get(ctx, groupKey(*gang).objectKey(), pg); err != nil {
+		return pods, false, client.IgnoreNotFound(err)
+	}
+	policy := pg.Spec.SchedulingPolicy.Gang
+	return pods, pg.UID == gang.UID && policy != nil && remaining < int(policy.MinCount), nil
+}
+
 // liveJob is used only at destructive boundaries. Missing jobs are released;
 // unknown states and transport errors must retain finalizers and claims.
 func (r *Reconciler) liveJob(ctx context.Context, id int32) (*api.V0044JobInfo, error) {
@@ -166,7 +204,7 @@ func allocationReleased(raw *api.V0044JobInfo) (bool, error) {
 	return job.Finished && !slices.Contains(ptr.Deref(raw.JobState, nil), api.V0044JobInfoJobStateCOMPLETING), err
 }
 
-func (r *Reconciler) releaseComponent(ctx context.Context, cached slurmjob.RegisteredJob) (bool, error) {
+func (r *Reconciler) releaseComponent(ctx context.Context, cached slurmjob.RegisteredJob, gang *externaljobinfo.GroupIdentity) (bool, error) {
 	raw, err := r.liveJob(ctx, cached.JobId)
 	if err != nil || raw == nil {
 		return raw == nil && err == nil, err
@@ -185,8 +223,9 @@ func (r *Reconciler) releaseComponent(ctx context.Context, cached slurmjob.Regis
 	if live.AllocationID() != cached.AllocationID() || live.HetJobOffset != cached.HetJobOffset || !reflect.DeepEqual(info, cached.Ownership()) {
 		return false, fmt.Errorf("ownership changed for job %d", cached.JobId)
 	}
-	members, err := r.componentMembers(ctx, r.liveMembers(), cached)
-	if err != nil || !releasable(members) {
+	cached.ExternalJob = live
+	_, canRelease, err := r.readComponent(ctx, r.liveMembers(), cached, gang)
+	if err != nil || !canRelease {
 		return false, err
 	}
 	if live.HetJobId != 0 && (live.Pending || live.HetJobOffset == 0) {
@@ -206,8 +245,8 @@ func (r *Reconciler) releaseComponent(ctx context.Context, cached slurmjob.Regis
 			if err != nil {
 				return false, err
 			}
-			pods, err := r.componentMembers(ctx, r.liveMembers(), sibling)
-			if err != nil || !releasable(pods) {
+			_, canRelease, err := r.readComponent(ctx, r.liveMembers(), sibling, nil)
+			if err != nil || !canRelease {
 				return false, err
 			}
 		}
@@ -257,8 +296,14 @@ func (r *Reconciler) reconcileLifecycle(ctx context.Context, key Request, pods [
 	released := make(map[int32]bool)
 	associatedJobs := make(map[string][]int32)
 	waiting := false
+	// Reconcile routes composite allocations to their root. Legacy records may have no PodGroup.
+	nativeGroup := key.APIGroup == "scheduling.k8s.io" && key.Kind == "PodGroup" && r.workloadAPI != nil
 	for _, job := range jobs {
-		current, err := r.componentMembers(ctx, r.cachedMembers(), job)
+		var gang *externaljobinfo.GroupIdentity
+		if nativeGroup {
+			gang = job.Ownership().PodGroup
+		}
+		current, canRelease, err := r.readComponent(ctx, r.cachedMembers(), job, gang)
 		if err != nil {
 			return false, err
 		}
@@ -270,14 +315,14 @@ func (r *Reconciler) reconcileLifecycle(ctx context.Context, key Request, pods [
 			released[job.JobId] = true
 			continue
 		}
-		if !releasable(current) && !job.Finished {
+		if !canRelease && !job.Finished {
 			continue
 		}
-		released[job.JobId], err = r.releaseComponent(ctx, job)
+		released[job.JobId], err = r.releaseComponent(ctx, job, gang)
 		if err != nil {
 			return false, err
 		}
-		if !released[job.JobId] && releasable(current) {
+		if !released[job.JobId] && canRelease {
 			waiting = true
 		}
 	}

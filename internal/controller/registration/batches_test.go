@@ -156,3 +156,73 @@ func TestRegisterPodGroupNextBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestUnboundGangReleaseAfterMemberLoss(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	workloadAPI, err := slurmjobir.RegisterWorkloadAPIVersion(scheme, slurmjobir.WorkloadAPIVersionV1Beta1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := &slurmjobir.PodGroup{
+		TypeMeta:   workloadAPI.PodGroupTypeMeta,
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "gang", UID: "group-uid"},
+		Spec: slurmjobir.PodGroupSpec{SchedulingPolicy: schedulingv1beta1.PodGroupSchedulingPolicy{
+			Gang: &schedulingv1beta1.GangSchedulingPolicy{MinCount: 2},
+		}},
+	}
+	var submitted []corev1.Pod
+	for _, name := range []string{"a", "b", "c"} {
+		submitted = append(submitted, corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Namespace: group.Namespace, Name: name, UID: types.UID("uid-" + name),
+		}})
+	}
+	info := schedulercontrol.ExternalJobInfoFor(
+		metav1.PartialObjectMetadata{TypeMeta: group.TypeMeta, ObjectMeta: group.ObjectMeta},
+		slurmjobir.SlurmJobComponent{Pods: corev1.PodList{Items: submitted}},
+	)
+	job, err := slurmjob.RegisteredJobFromInfo(&api.V0044JobInfo{
+		JobId: ptr.To(int32(10)), AdminComment: ptr.To(info.ToString()), Nodes: ptr.To("worker[1-3]"),
+		JobState: ptr.To([]api.V0044JobInfoJobState{api.V0044JobInfoJobStateRUNNING}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := submitted[0].DeepCopy()
+	bound.Spec.NodeName = "worker"
+	deleting := submitted[1].DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{wellknown.FinalizerScheduler}
+	replacement := submitted[2].DeepCopy()
+	replacement.UID = "replacement-uid"
+	for _, tc := range []struct {
+		name    string
+		current []corev1.Pod
+		release bool
+	}{
+		{"all three present", submitted, false},
+		{"two unbound still meet quorum", submitted[:2], false},
+		{"one unbound below quorum", submitted[:1], true},
+		{"deleting member and replacement cannot restore this allocation", []corev1.Pod{submitted[0], *deleting, *replacement}, true},
+		{"bound survivor still uses allocation", []corev1.Pod{*bound}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := []client.Object{group}
+			for i := range tc.current {
+				pod := tc.current[i].DeepCopy()
+				pod.Spec.SchedulerName = schedulerName
+				pod.Spec.SchedulingGroup = &corev1.PodSchedulingGroup{PodGroupName: ptr.To(group.Name)}
+				objects = append(objects, pod)
+			}
+			reader := kubefake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+			r := &Reconciler{Client: reader, workloadAPI: workloadAPI, schedulerName: schedulerName}
+			_, got, err := r.readComponent(t.Context(), reader, job, info.PodGroup)
+			if err != nil || got != tc.release {
+				t.Fatalf("release = %v, %v; want %v", got, err, tc.release)
+			}
+		})
+	}
+}
