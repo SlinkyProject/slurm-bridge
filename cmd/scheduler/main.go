@@ -245,6 +245,12 @@ func main() {
 		}
 		if enabled["registration"] {
 			registrationController := registration.NewReconciler(mgr.GetClient(), slurmClient, cfg.SchedulerName, draRegistry, workloadAPI, cfg.MCSLabel, cfg.Partition)
+			if schedulerRunnable != nil {
+				if err := schedulerRunnable.SetupEligibilityController(mgr, registrationController); err != nil {
+					setupLog.Error(err, "unable to create controller", "controller", "Eligibility")
+					os.Exit(1)
+				}
+			}
 			if err := registrationController.SetupWithManager(mgr); err != nil {
 				setupLog.Error(err, "unable to create controller", "controller", "Registration")
 				os.Exit(1)

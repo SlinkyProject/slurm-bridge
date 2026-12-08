@@ -138,19 +138,20 @@ func isJobNotPendingError(err error) bool {
 // Slurmbridge is a plugin that schedules pods in a group.
 type SlurmBridge struct {
 	client.Client
-	claimTracker       allocationClaimTracker
-	claimMu            sync.Mutex
-	uncertainClaims    map[string]*resourcev1.ResourceClaim
-	schedulerName      string
-	slurmControl       slurmcontrol.SlurmControlInterface
-	handle             fwk.Handle
-	draRegistry        *dra.Registry
-	workloadAPI        *slurmjobir.WorkloadAPI
-	kubeNodeIndex      *kubeNodeNameIndex
-	allocationObserver *allocationObserver
-	translation        client.Client
-	mu                 sync.Mutex
-	pending            map[groupAllocation]*groupProgress
+	claimTracker          allocationClaimTracker
+	claimMu               sync.Mutex
+	uncertainClaims       map[string]*resourcev1.ResourceClaim
+	schedulerName         string
+	slurmControl          slurmcontrol.SlurmControlInterface
+	handle                fwk.Handle
+	draRegistry           *dra.Registry
+	workloadAPI           *slurmjobir.WorkloadAPI
+	kubeNodeIndex         *kubeNodeNameIndex
+	allocationObserver    *allocationObserver
+	controllerEligibility bool
+	translation           client.Client
+	mu                    sync.Mutex
+	pending               map[groupAllocation]*groupProgress
 
 	// Hold releases outlive the scheduling cycle that starts them.
 	releaseCtx    context.Context
@@ -530,16 +531,15 @@ func (sb *SlurmBridge) preFilterPod(ctx context.Context, state fwk.CycleState, p
 		return nil, fs
 	}
 
-	// If no external job exists, or the external job exists but Slurm has not
-	// assigned nodes yet, return success with no PreFilterResult. Filter will
-	// detect the missing node annotation and PostFilter will update
-	// the external job. If the external job has nodes, annotate the pods so
-	// scheduling can continue against the Slurm allocation.
+	// Once Slurm assigns nodes, constrain binding to the allocation.
 	if externalJob.JobId == 0 {
 		return nil, fwk.NewStatus(fwk.Success)
 	} else {
 		logger.V(4).Info("external job exists")
 		if externalJob.Nodes == "" {
+			if sb.controllerEligibility {
+				return nil, fwk.NewStatus(fwk.Unschedulable, "waiting for Slurm allocation")
+			}
 			logger.V(4).Info("external job exists but no nodes have been allocated")
 			return nil, fwk.NewStatus(fwk.Success)
 		}
@@ -680,6 +680,10 @@ func (sb *SlurmBridge) PostFilter(ctx context.Context, state fwk.CycleState, pod
 
 	if externalJob.JobId == 0 {
 		return nil, fwk.NewStatus(fwk.Unschedulable, "waiting for Slurm registration")
+	}
+
+	if sb.controllerEligibility {
+		return nil, fwk.NewStatus(fwk.Unschedulable, "waiting for controller eligibility or Slurm allocation")
 	}
 
 	// populate the pod's SlurmJobComponent with eligible Slurm node names based
@@ -863,6 +867,12 @@ func (sb *SlurmBridge) PodGroupPostFilter(ctx context.Context, state fwk.PodGrou
 		if !found || blocked[allocation] || completed[allocation] {
 			continue
 		}
+		if sb.controllerEligibility {
+			s, err := getStateData(member.state)
+			if err != nil || s.assignedNode(member.pod) == "" {
+				continue // Only placement rejection belongs to the binding cycle.
+			}
+		}
 		statuses := framework.NewDefaultNodeToStatus()
 		failed := false
 		for _, node := range nodes {
@@ -965,6 +975,10 @@ func (sb *SlurmBridge) updateExternalJob(ctx context.Context, s *stateData, held
 	if status := sb.checkAllocation(ctx, s, &s.slurmJobIR.Components[0].Pods.Items[0]); !status.IsSuccess() {
 		return status
 	}
+	return sb.writeEligibility(ctx, s, held)
+}
+
+func (sb *SlurmBridge) writeEligibility(ctx context.Context, s *stateData, held bool) *fwk.Status {
 	for i := range s.slurmJobIR.Components {
 		component := &s.slurmJobIR.Components[i]
 		pod := &component.Pods.Items[0]

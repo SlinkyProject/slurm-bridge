@@ -50,6 +50,8 @@ scheduler:
   nodeWorkers: null
   # -- Additional environment variables for the scheduler container.
   extraEnv: []
+  # -- (int) Max concurrent pending allocation eligibility workers. Unset keeps the default (10).
+  eligibilityWorkers: null
   # -- The image to use, `${repository}:${tag}`.
   # Ref: https://kubernetes.io/docs/concepts/containers/images/#image-names
   image:

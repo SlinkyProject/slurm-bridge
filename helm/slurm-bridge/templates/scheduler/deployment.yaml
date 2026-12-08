@@ -53,6 +53,9 @@ spec:
         {{- with .Values.scheduler.nodeWorkers }}
         - --node-workers={{ . }}
         {{- end }}
+        {{- with .Values.scheduler.eligibilityWorkers }}
+        - --eligibility-workers={{ . }}
+        {{- end }}
         {{- with .Values.scheduler.podWorkers }}
         - --pod-workers={{ . }}
         {{- end }}

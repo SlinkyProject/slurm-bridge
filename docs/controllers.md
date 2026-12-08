@@ -148,6 +148,11 @@ workers. The Node controller also defaults to 10 workers, configurable with
 `--node-workers`. `scheduler.podWorkers` and `--pod-workers` remain accepted for
 compatibility but have no effect.
 
+The eligibility controller refreshes pending Slurm allocations with up to 10
+workers by default. Set `scheduler.eligibilityWorkers` in Helm or
+`--eligibility-workers` on the scheduler binary to change this limit. Profiles
+with scheduler extenders evaluate pending allocations in the binding scheduler.
+
 ### Submission Failures
 
 When Slurm refuses a submission, the Pods stay behind their registration gate.
