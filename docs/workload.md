@@ -263,8 +263,7 @@ requests this resource cannot also specify native `cpu` requests or limits.
 Set `slurmjob.slinky.slurm.net/exclusive: "false"` on the workload's
 [annotation source](#pod-grouping). Exclusive allocation is the default and is
 unsupported for CPU DRA because the driver needs unallocated CPUs for shared
-containers. Non-exclusive claims can also exhaust that pool; the driver rejects
-allocations that would leave shared containers without CPUs.
+containers.
 
 CPU DRA constrains the container to Slurm's allocated CPU set. The CPU driver
 also removes DRA-allocated CPUs from the shared CPU sets of running native
@@ -281,6 +280,17 @@ After reserved CPUs are excluded, groups (NUMA domains or physical sockets) must
 have equal core counts and cores must have equal thread counts. Slurm must be
 the sole allocator for these devices; kubelet's CPU Manager must not assign the
 same CPUs independently.
+
+On external and hybrid nodes, set `MaxCPUsPerNode` on the bridge partition to
+leave room for shared containers. For example, `MaxCPUsPerNode=11` on a 12-CPU
+node leaves one CPU available across concurrent bridge jobs. If a claim would
+empty the shared pool, kubelet reports `FailedPrepareDynamicResources` while
+Slurm shows the job as `RUNNING`.
+
+Leave the CPU driver's `reservedCPUs` empty. CPUs listed there are excluded from
+the shared pool and can cause a geometry mismatch on hybrid nodes. To reserve a
+specific core across Slurm partitions on a hybrid node, configure Slurm core
+specialization (for example, `CpuSpecList=0`).
 
 To migrate from individual CPU devices, drain Slurm nodes and wait for all
 claims to be unprepared before replacing the driver and bridge. Use the same
