@@ -9,6 +9,7 @@ import (
 	"flag"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,30 +41,33 @@ import (
 const ControllerName = "registration-controller"
 
 var maxConcurrentReconciles = 10
+var eligibilityWorkers = 10
 var deprecatedPodWorkers = 1
 
 func init() {
 	flag.IntVar(&deprecatedPodWorkers, "pod-workers", 1, "Deprecated: Pod lifecycle uses --registration-workers.")
 	flag.IntVar(&maxConcurrentReconciles, "registration-workers", maxConcurrentReconciles, "Max concurrent allocation lifecycle workers.")
+	flag.IntVar(&eligibilityWorkers, "eligibility-workers", eligibilityWorkers, "Max concurrent pending allocation eligibility workers.")
 }
 
 type Reconciler struct {
 	client.Client
-	apiReader      client.Reader
-	membersIndexed bool
-	jobIndex       *slurmjob.PodIndex
-	slurmControl   slurmcontrol.SlurmControlInterface
-	slurmClient    slurmclient.Client
-	informer       slurmclient.InformerCache
-	schedulerName  string
-	submit         schedulercontrol.JobRegistrar
-	registry       *dra.Registry
-	numaCache      *dra.NUMASpanCache
-	workloadAPI    *slurmjobir.WorkloadAPI
-	recent         *cache.Expiring
-	eventRecorder  record.EventRecorder
-	eventHistory   *cache.Expiring
-	enqueue        func(Request) // Installed by the source before controller workers start.
+	eligibilityQueue atomic.Value // workqueue.TypedRateLimitingInterface[Request], installed by the eligibility source.
+	apiReader        client.Reader
+	membersIndexed   bool
+	jobIndex         *slurmjob.PodIndex
+	slurmControl     slurmcontrol.SlurmControlInterface
+	slurmClient      slurmclient.Client
+	informer         slurmclient.InformerCache
+	schedulerName    string
+	submit           schedulercontrol.JobRegistrar
+	registry         *dra.Registry
+	numaCache        *dra.NUMASpanCache
+	workloadAPI      *slurmjobir.WorkloadAPI
+	recent           *cache.Expiring
+	eventRecorder    record.EventRecorder
+	eventHistory     *cache.Expiring
+	enqueue          func(Request) // Installed by the source before controller workers start.
 }
 
 func NewReconciler(kube client.Client, slurm slurmclient.Client, schedulerName string, registry *dra.Registry, workloadAPI *slurmjobir.WorkloadAPI, mcsLabel, partition string) *Reconciler {
@@ -174,6 +179,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, key Request) (reconcile.Resu
 	}
 	if err != nil {
 		return reconcile.Result{}, err
+	}
+	if queue, ok := r.eligibilityQueue.Load().(workqueue.TypedRateLimitingInterface[Request]); ok && slices.ContainsFunc(jobs, func(job slurmjob.RegisteredJob) bool { return job.Pending && !job.Finished }) {
+		queue.Add(key)
 	}
 	// Lifecycle cleanup must also run for empty or deleted groups and LWS replicas
 	// without a leader. Preserve membershipErr to prevent new registration below.
