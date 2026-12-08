@@ -272,6 +272,7 @@ limitations under the License.
     architecture.md
     config.md
     controllers.md
+    job.md
     jobset.md
     lws.md
     native-hybrid-nodes.md
@@ -286,4 +287,5 @@ limitations under the License.
     upgrades.md
     upgrading.md
     usermanagement.md
+    workload-api.md
     workload.md
