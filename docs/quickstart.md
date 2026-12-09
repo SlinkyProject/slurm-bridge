@@ -43,9 +43,7 @@ started.
   - To install a native `slurmd` on an existing Kubernetes worker, follow
     [Host-installed Hybrid Slurm Nodes](native-hybrid-nodes.md).
 
-- For native group scheduling, enable the built-in Workload and PodGroup APIs on
-  Kubernetes 1.36 or newer. Helm discovers the served APIs. See
-  [Built-in PodGroup](podgroup.md) for cluster configuration.
+- For native group scheduling, enable the [built-in PodGroup APIs](podgroup.md).
 
 - Matching NodeNames in Slurm and Kubernetes for all overlapping nodes
 

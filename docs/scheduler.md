@@ -76,9 +76,8 @@ refreshes defer scheduling.
 
 ### Native gang state
 
-Native group scheduling and bridge Workload support share the `GenericWorkload`
-gate. Helm discovers [native group APIs](podgroup.md) on install and upgrade.
-Standalone binaries default to enabled. On clusters without these APIs, pass
+Standalone binaries enable native group scheduling by default. On clusters
+without the [built-in PodGroup APIs](podgroup.md), pass
 `--scheduler-feature-gates=GenericWorkload=false`.
 
 Within a native PodGroup scheduling attempt, members share one workload
