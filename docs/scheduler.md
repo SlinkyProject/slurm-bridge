@@ -76,9 +76,9 @@ refreshes defer scheduling.
 
 ### Native gang state
 
-Native group scheduling and bridge Workload support share the default-enabled
-`GenericWorkload` gate. Helm automatically disables it on Kubernetes 1.35;
-standalone binaries on 1.35 must pass
+Native group scheduling and bridge Workload support share the `GenericWorkload`
+gate. Helm discovers [native group APIs](podgroup.md) on install and upgrade.
+Standalone binaries default to enabled. On clusters without these APIs, pass
 `--scheduler-feature-gates=GenericWorkload=false`.
 
 Within a native PodGroup scheduling attempt, members share one workload

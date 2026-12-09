@@ -68,18 +68,16 @@ scheduler:
     minAvailable: 1
     # -- Maximum pods that may be unavailable (int or quoted percent). Rendered only when set, and takes precedence over `minAvailable`.
     maxUnavailable:
-  # -- Scheduler feature gates. GenericWorkload enables native group scheduling
-  # and controller registration by default, requiring the built-in Workload and
-  # PodGroup APIs on Kubernetes 1.36 or newer. Automatically disabled on Kubernetes 1.35.
-  # CompositePodGroup and TopologyAwareWorkloadScheduling require Kubernetes 1.37
-  # and are only enabled when GenericWorkload is enabled.
+  # -- Scheduler feature gates. GenericWorkload and CompositePodGroup default to auto
+  # and use API discovery. TopologyAwareWorkloadScheduling defaults to the resolved
+  # composite setting. Use booleans to override discovery on supported Kubernetes versions.
   featureGates:
-    CompositePodGroup: true
+    CompositePodGroup: auto
     DRAExtendedResource: true
     DynamicResourceAllocation: true
-    GenericWorkload: true
+    GenericWorkload: auto
     SchedulerPopFromBackoffQ: false
-    TopologyAwareWorkloadScheduling: true
+    TopologyAwareWorkloadScheduling: auto
   # -- Set the priority class to use.
   # Ref: https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/#priorityclass
   priorityClassName: ""

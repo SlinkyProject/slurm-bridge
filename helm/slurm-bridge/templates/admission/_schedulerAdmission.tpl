@@ -16,7 +16,7 @@ List admission feature gates
 {{- define "slurm-bridge.admission.featureGates" -}}
 {{- $featureGates := list }}
 {{- $gates := deepCopy (.Values.admission.featureGates | default dict) }}
-{{- $_ := set $gates "GenericWorkload" (eq (include "slurm-bridge.genericWorkload.enabled" .) "true") }}
+{{- $_ := set $gates "GenericWorkload" (include "slurm-bridge.workload.gates" . | fromYaml).GenericWorkload }}
 {{- range $name, $enabled := $gates }}
 {{- $featureGates = append $featureGates (printf "%s=%t" $name $enabled) }}
 {{- end }}

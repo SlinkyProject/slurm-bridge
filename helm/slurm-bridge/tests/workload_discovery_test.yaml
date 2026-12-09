@@ -1,0 +1,106 @@
+# SPDX-FileCopyrightText: Copyright (C) SchedMD LLC.
+# SPDX-License-Identifier: Apache-2.0
+---
+suite: native workload API discovery
+templates:
+  - configmap.yaml
+  - scheduler/deployment.yaml
+  - scheduler/configmap.yaml
+  - admission/deployment.yaml
+capabilities:
+  majorVersion: 1
+  minorVersion: 37
+tests:
+  - it: renders standard scheduling without advertised native kinds
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --scheduler-feature-gates=DRAExtendedResource=true,DynamicResourceAllocation=true,GenericWorkload=false,SchedulerPopFromBackoffQ=false
+        template: scheduler/deployment.yaml
+      - notMatchRegex:
+          path: data["scheduler-config.yaml"]
+          pattern: GangScheduling|podGroupPostFilter
+        template: scheduler/configmap.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --feature-gates=GenericWorkload=false,LegacyLWSGangs=true,Legacyv1alpha1PodGroups=true
+        template: admission/deployment.yaml
+  - it: requires both native kinds in the same version even when composites are served
+    template: scheduler/deployment.yaml
+    capabilities:
+      apiVersions:
+        - scheduling.k8s.io/v1beta1/Workload
+        - scheduling.k8s.io/v1alpha2/PodGroup
+        - scheduling.k8s.io/v1alpha3/CompositePodGroup
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --scheduler-feature-gates=DRAExtendedResource=true,DynamicResourceAllocation=true,GenericWorkload=false,SchedulerPopFromBackoffQ=false
+  - it: enables ordinary PodGroups when only the native pair is served
+    template: scheduler/deployment.yaml
+    capabilities:
+      apiVersions:
+        - scheduling.k8s.io/v1beta1/Workload
+        - scheduling.k8s.io/v1beta1/PodGroup
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --scheduler-feature-gates=CompositePodGroup=false,DRAExtendedResource=true,DynamicResourceAllocation=true,GenericWorkload=true,SchedulerPopFromBackoffQ=false,TopologyAwareWorkloadScheduling=false
+  - it: honors explicit booleans when rendering offline
+    template: scheduler/deployment.yaml
+    set:
+      scheduler.featureGates.GenericWorkload: true
+      scheduler.featureGates.CompositePodGroup: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --scheduler-feature-gates=CompositePodGroup=true,DRAExtendedResource=true,DynamicResourceAllocation=true,GenericWorkload=true,SchedulerPopFromBackoffQ=false,TopologyAwareWorkloadScheduling=true
+  - it: respects a topology opt-out when composite support is automatic
+    template: scheduler/deployment.yaml
+    capabilities:
+      apiVersions:
+        - scheduling.k8s.io/v1beta1/Workload
+        - scheduling.k8s.io/v1beta1/PodGroup
+        - scheduling.k8s.io/v1alpha3/CompositePodGroup
+    set:
+      scheduler.featureGates.TopologyAwareWorkloadScheduling: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --scheduler-feature-gates=CompositePodGroup=false,DRAExtendedResource=true,DynamicResourceAllocation=true,GenericWorkload=true,SchedulerPopFromBackoffQ=false,TopologyAwareWorkloadScheduling=false
+  - it: rejects explicit composites with topology disabled
+    template: scheduler/deployment.yaml
+    set:
+      scheduler.featureGates.GenericWorkload: true
+      scheduler.featureGates.CompositePodGroup: true
+      scheduler.featureGates.TopologyAwareWorkloadScheduling: false
+    asserts:
+      - failedTemplate:
+          errorMessage: scheduler.featureGates.CompositePodGroup=true requires TopologyAwareWorkloadScheduling=true or auto
+  - it: rejects invalid discovery values
+    template: scheduler/deployment.yaml
+    set:
+      scheduler.featureGates.GenericWorkload: automatic
+    asserts:
+      - failedTemplate:
+          errorMessage: scheduler.featureGates.GenericWorkload must be auto, true, or false
+  - it: reports an explicitly required composite when native APIs cannot be discovered
+    template: scheduler/deployment.yaml
+    set:
+      scheduler.featureGates.CompositePodGroup: true
+    asserts:
+      - failedTemplate:
+          errorMessage: CompositePodGroup=true requires native Workload and PodGroup APIs. Set GenericWorkload=true to require them when rendering offline.
+  - it: honors an explicit composite opt-out on a capable cluster
+    template: scheduler/deployment.yaml
+    capabilities:
+      apiVersions:
+        - scheduling.k8s.io/v1beta1/Workload
+        - scheduling.k8s.io/v1beta1/PodGroup
+        - scheduling.k8s.io/v1alpha3/CompositePodGroup
+    set:
+      scheduler.featureGates.CompositePodGroup: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --scheduler-feature-gates=CompositePodGroup=false,DRAExtendedResource=true,DynamicResourceAllocation=true,GenericWorkload=true,SchedulerPopFromBackoffQ=false,TopologyAwareWorkloadScheduling=false

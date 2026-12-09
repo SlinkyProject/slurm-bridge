@@ -19,6 +19,10 @@ chart:
 capabilities:
   majorVersion: 1
   minorVersion: 37
+  apiVersions:
+    - scheduling.k8s.io/v1beta1/Workload
+    - scheduling.k8s.io/v1beta1/PodGroup
+    - scheduling.k8s.io/v1alpha3/CompositePodGroup
 tests:
   - it: keeps the leader election lease in the release namespace
     template: scheduler/configmap.yaml
@@ -147,6 +151,9 @@ tests:
     capabilities:
       majorVersion: 1
       minorVersion: 36
+      apiVersions:
+        - scheduling.k8s.io/v1alpha2/Workload
+        - scheduling.k8s.io/v1alpha2/PodGroup
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
@@ -193,7 +200,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: --scheduler-feature-gates=GenericWorkload=true
+          content: --scheduler-feature-gates=CompositePodGroup=true,GenericWorkload=true,TopologyAwareWorkloadScheduling=true
         template: scheduler/deployment.yaml
       - matchRegex:
           path: data["scheduler-config.yaml"]
