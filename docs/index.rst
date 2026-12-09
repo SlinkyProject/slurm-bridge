@@ -200,10 +200,7 @@ Create a secret for slurm-bridge to communicate with Slurm.
 
 Install the slurm-bridge scheduler after configuring the `quickstart
 prerequisites <quickstart.html#pre-requisites>`__, including
-cert-manager for the default webhook certificates. Helm enables native
-group scheduling when the cluster serves compatible Workload and
-PodGroup APIs. See `Built-in PodGroup <podgroup.html>`__ for
-cluster configuration.
+cert-manager for the default webhook certificates.
 
 .. code:: sh
 
