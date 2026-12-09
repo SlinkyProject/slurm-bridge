@@ -129,8 +129,13 @@ func testSlurmBridgeComputeDomainScheduling(required bool) types.Feature {
 						}},
 					},
 				}
-				if err := c.Create(ctx, pod); err != nil {
-					t.Fatalf("create pod %s: %v", pod.Name, err)
+				// Admission may still be waiting for its informer to observe the new DeviceClass.
+				var createErr error
+				if err := wait.For(func(ctx context.Context) (bool, error) {
+					createErr = c.Create(ctx, pod)
+					return createErr == nil, nil
+				}, wait.WithContext(ctx), wait.WithImmediate(), wait.WithTimeout(5*time.Second), wait.WithInterval(250*time.Millisecond)); err != nil {
+					t.Fatalf("create pod %s: %v (last create error: %v)", pod.Name, err, createErr)
 				}
 				pods = append(pods, pod)
 			}
