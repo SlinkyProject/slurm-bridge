@@ -6,6 +6,7 @@ package slurmbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -124,4 +125,27 @@ func (s *stateData) checkAllocation(pod *corev1.Pod, jobs []slurmcontrol.Externa
 		s.allocation = jobs
 	}
 	return nil
+}
+
+// UpdatePendingAllocation verifies the pinned component IDs and pending state immediately before writing to Slurm.
+func (sb *SlurmBridge) UpdatePendingAllocation(ctx context.Context, allocation slurmjob.Allocation) error {
+	ir, jobs := allocation.IR, allocation.Jobs
+	if ir == nil || len(jobs) == 0 || len(jobs) != len(ir.Components) || len(ir.Components[0].Pods.Items) == 0 {
+		return fmt.Errorf("eligibility allocation/component mismatch")
+	}
+	s := &stateData{slurmJobIR: ir, allocation: jobs}
+	current, err := sb.slurmControl.GetAllocation(ctx, &ir.Components[0].Pods.Items[0], ir)
+	status := s.checkAllocation(&ir.Components[0].Pods.Items[0], current.Jobs, err)
+	if status.IsSuccess() {
+		for _, job := range current.Jobs {
+			if !job.Pending || job.Finished {
+				return nil
+			}
+		}
+		status = sb.writeEligibility(ctx, s, slices.ContainsFunc(current.Jobs, func(job slurmjob.ExternalJob) bool { return job.Held }))
+	}
+	if status.IsRejected() {
+		return nil
+	}
+	return status.AsError()
 }

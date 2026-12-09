@@ -260,7 +260,10 @@ func TestStartRefreshesOnlyTheFirstSweep(t *testing.T) {
 		}).Build()
 		kube := fake.NewFakeClient()
 		r := NewRunnable(kube, kube, slurm, make(chan event.GenericEvent, 1))
-		go r.informer.Run(ctx.Done())
+		// Keep the fake informer running until Start has finished reading its state.
+		stop := make(chan struct{})
+		defer close(stop)
+		go r.informer.Run(stop)
 		synctest.Wait()
 		if err := r.Start(ctx); err != nil {
 			t.Fatal(err)
