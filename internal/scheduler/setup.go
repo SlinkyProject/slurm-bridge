@@ -12,6 +12,7 @@ import (
 
 	scheduling "k8s.io/api/scheduling/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/informers/internalinterfaces"
 	schedulinginformers "k8s.io/client-go/informers/scheduling/v1beta1"
@@ -19,22 +20,25 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
-	"k8s.io/kubernetes/cmd/kube-scheduler/app"
+	fwk "k8s.io/kube-scheduler/framework"
 	serverconfig "k8s.io/kubernetes/cmd/kube-scheduler/app/config"
 	"k8s.io/kubernetes/cmd/kube-scheduler/app/options"
 	"k8s.io/kubernetes/pkg/features"
 	"k8s.io/kubernetes/pkg/scheduler"
 	schedulerconfig "k8s.io/kubernetes/pkg/scheduler/apis/config"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins"
 	"k8s.io/kubernetes/pkg/scheduler/framework/runtime"
 
+	"github.com/SlinkyProject/slurm-bridge/internal/scheduler/plugins/slurmbridge"
 	"github.com/SlinkyProject/slurm-bridge/internal/scheduler/workloadclient"
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/workloadtrace"
 )
 
 // setup constructs the scheduler and its version-aware PodGroup client from validated options.
 // It follows kube-scheduler v1.37.1 and must be checked when updating Kubernetes.
-func setup(ctx context.Context, opts *options.Options, registryOptions ...app.Option) (*serverconfig.CompletedConfig, *scheduler.Scheduler, error) {
+func (r *Runnable) setup(ctx context.Context) (*serverconfig.CompletedConfig, *scheduler.Scheduler, error) {
+	opts := r.opts
 	c, err := opts.Config(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -57,9 +61,23 @@ func setup(ctx context.Context, opts *options.Options, registryOptions ...app.Op
 	}
 	cc := c.Complete()
 	registry := make(runtime.Registry)
-	for _, option := range registryOptions {
+	for _, option := range r.registryOptions {
 		if err := option(registry); err != nil {
 			return nil, nil, err
+		}
+	}
+	var eligibilityBridge *slurmbridge.SlurmBridge
+	if factory := registry[slurmbridge.Name]; factory != nil && r.eligibility != nil {
+		registry[slurmbridge.Name] = func(ctx context.Context, obj apiruntime.Object, handle fwk.Handle) (fwk.Plugin, error) {
+			plugin, err := factory(ctx, obj, handle)
+			if err == nil && handle.(framework.Framework).ProfileName() == r.eligibility.SchedulerName() {
+				bridge, ok := plugin.(*slurmbridge.SlurmBridge)
+				if !ok {
+					return nil, fmt.Errorf("unexpected SlurmBridge plugin type %T", plugin)
+				}
+				eligibilityBridge = bridge
+			}
+			return plugin, err
 		}
 	}
 	var completedProfiles []schedulerconfig.KubeSchedulerProfile
@@ -87,6 +105,22 @@ func setup(ctx context.Context, opts *options.Options, registryOptions ...app.Op
 	)
 	if err != nil {
 		return nil, nil, err
+	}
+	if eligibilityBridge != nil {
+		filters := plugins.NewInTreeRegistry()
+		if err := filters.Merge(registry); err != nil {
+			return nil, nil, err
+		}
+		for _, profile := range completedProfiles {
+			if profile.SchedulerName != r.eligibility.SchedulerName() {
+				continue
+			}
+			evaluator, err := eligibilityBridge.DelegatePendingAllocations(ctx, profile, filters, sched.Profiles[profile.SchedulerName])
+			if err != nil {
+				return nil, nil, fmt.Errorf("initialize controller eligibility: %w", err)
+			}
+			r.enableEligibility = func() { r.eligibility.Enable(evaluator.Evaluate, eligibilityBridge.UpdatePendingAllocation) }
+		}
 	}
 	if err := options.LogOrWriteConfig(klog.FromContext(ctx), opts.WriteConfigTo, &cc.ComponentConfig, completedProfiles); err != nil {
 		return nil, nil, err

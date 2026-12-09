@@ -165,6 +165,9 @@ func (sb *SlurmBridge) preFilterNative(ctx context.Context, s *stateData, pod *c
 		return nil, fwk.NewStatus(fwk.Unschedulable, "Slurm component has finished")
 	}
 	if job.Pending || job.Nodes == "" {
+		if sb.controllerEligibility {
+			return nil, fwk.NewStatus(fwk.Unschedulable, "waiting for Slurm allocation")
+		}
 		return nil, nil
 	}
 	placement := &allocation.components[index]

@@ -21,21 +21,22 @@ import (
 	serverconfig "k8s.io/kubernetes/cmd/kube-scheduler/app/config"
 	"k8s.io/kubernetes/cmd/kube-scheduler/app/options"
 	"k8s.io/kubernetes/pkg/features"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	"github.com/SlinkyProject/slurm-bridge/internal/controller/registration"
 	"github.com/SlinkyProject/slurm-bridge/internal/dra"
 )
 
 // Runnable runs scheduling while its manager holds leadership.
 type Runnable struct {
-	opts            *options.Options
-	delayCache      bool
-	registryOptions []app.Option
-	elected         <-chan struct{}
-	inventoryReader client.Reader
-	initialized     atomic.Bool
-	ready           atomic.Bool
+	eligibility       *registration.EligibilityReconciler
+	enableEligibility func()
+	opts              *options.Options
+	delayCache        bool
+	registryOptions   []app.Option
+	manager           manager.Manager
+	initialized       atomic.Bool
+	ready             atomic.Bool
 }
 
 var _ manager.Runnable = (*Runnable)(nil)
@@ -107,10 +108,23 @@ func (r *Runnable) ConfigureManager(opts *manager.Options) {
 	}
 }
 
+// SetupEligibilityController registers the controller for in-process filters.
+// With extenders, the binding scheduler handles pending allocation eligibility.
+func (r *Runnable) SetupEligibilityController(mgr manager.Manager, reg *registration.Reconciler) error {
+	if len(r.opts.ComponentConfig.Extenders) != 0 {
+		return nil
+	}
+	eligibility := registration.NewEligibilityReconciler(reg)
+	if err := eligibility.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	r.eligibility = eligibility
+	return nil
+}
+
 // SetupWithManager registers the scheduler and its readiness check.
 func (r *Runnable) SetupWithManager(mgr manager.Manager) error {
-	r.elected = mgr.Elected()
-	r.inventoryReader = mgr.GetClient()
+	r.manager = mgr
 	if err := mgr.Add(r); err != nil {
 		return err
 	}
@@ -127,7 +141,7 @@ func (r *Runnable) Check(*http.Request) error {
 		return fmt.Errorf("scheduler is not initialized")
 	}
 	select {
-	case <-r.elected:
+	case <-r.manager.Elected():
 	default:
 		if r.delayCache {
 			return nil
@@ -141,12 +155,10 @@ func (r *Runnable) Check(*http.Request) error {
 
 // Start runs until cancellation or an error. SetupWithManager must be called first.
 func (r *Runnable) Start(ctx context.Context) error {
-	if r.elected == nil {
+	if r.manager == nil {
 		return fmt.Errorf("scheduler must be registered with SetupWithManager")
 	}
-	if r.inventoryReader != nil {
-		ctx = dra.WithInventoryReader(ctx, r.inventoryReader)
-	}
+	ctx = dra.WithInventoryReader(ctx, r.manager.GetClient())
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if r.opts.ComponentConfig.EnableProfiling && r.opts.ComponentConfig.EnableContentionProfiling {
@@ -158,7 +170,7 @@ func (r *Runnable) Start(ctx context.Context) error {
 	}
 	defer name.Release()
 	r.opts.InformerName = name
-	cc, sched, err := setup(ctx, r.opts, r.registryOptions...)
+	cc, sched, err := r.setup(ctx)
 	if err != nil {
 		return fmt.Errorf("set up embedded scheduler: %w", err)
 	}
@@ -187,7 +199,7 @@ func (r *Runnable) Start(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-r.elected:
+		case <-r.manager.Elected():
 		}
 	}
 
@@ -208,12 +220,15 @@ func (r *Runnable) Start(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return nil
 	}
+	if r.enableEligibility != nil {
+		r.enableEligibility()
+	}
 	r.ready.Store(true)
 	defer r.ready.Store(false)
 	select {
 	case <-ctx.Done():
 		return nil
-	case <-r.elected:
+	case <-r.manager.Elected():
 	}
 	started = true
 	sched.Run(ctx)

@@ -145,10 +145,11 @@ profiles:
 				t.Fatal(err)
 			}
 			var handle fwk.Handle
-			cc, sched, err := setup(t.Context(), opts, app.WithPlugin("ClientProbe", func(_ context.Context, _ runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
+			runnable.registryOptions = []app.Option{app.WithPlugin("ClientProbe", func(_ context.Context, _ runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
 				handle = h
 				return &clientProbe{}, nil
-			}))
+			})}
+			cc, sched, err := runnable.setup(t.Context())
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
 					t.Fatalf("setup error = %v, want %q", err, tc.wantErr)

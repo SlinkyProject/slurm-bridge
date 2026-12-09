@@ -535,14 +535,18 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --controllers=node,registration
-  - it: configures allocation lifecycle workers in the combined process
+  - it: configures registration and eligibility workers independently
     template: scheduler/deployment.yaml
     set:
       scheduler.registrationWorkers: 4
+      scheduler.eligibilityWorkers: 12
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --registration-workers=4
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --eligibility-workers=12
   - it: retains the full eligible-node scan target
     template: scheduler/configmap.yaml
     asserts:
