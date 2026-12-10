@@ -520,6 +520,9 @@ scheduling.
 
 ## Workload guides
 
+- [Jobs](job.md) covers per-Pod and gang allocations, deadlines, and retries.
+- [Built-in Workload](workload-api.md) covers the deprecated Workload annotation
+  lookup and how the bridge handles Workload fields.
 - [Built-in PodGroup](podgroup.md): Workload and PodGroup APIs, gang scheduling,
   and Kubernetes version upgrades.
 - [JobSets](jobset.md): per-Pod allocations, scaling restrictions, and recovery.
