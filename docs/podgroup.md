@@ -25,34 +25,11 @@ for your cluster:
 | 1.36       | `scheduling.k8s.io/v1alpha2`       | [`hack/kind-1.36.yaml`](../hack/kind-1.36.yaml) |
 | 1.37       | `scheduling.k8s.io/v1beta1`        | [`hack/kind.yaml`](../hack/kind.yaml)           |
 
-The **`GenericWorkload`** feature gate is enabled by default in the bridge. It
-controls both native group scheduling and bridge Workload registration. At
-startup, the scheduler requires both Workload and PodGroup resources in a
-supported API version, preferring `v1beta1` when both versions are available.
-Missing APIs, incomplete discovery responses, and discovery errors fail startup;
-the scheduler does not silently disable native scheduling.
-
-The scheduler's shared PodGroup client and informers use the discovered API
-version. Alpha objects and status conditions are converted to the scheduler's
-beta types; status writes are converted back to the served version. Helm enables
-native group scheduling on Kubernetes 1.36 and newer, and enables the separate
-CompositePodGroup and topology hierarchy gates only on Kubernetes 1.37 and
-newer. Cluster components must also enable `GenericWorkload` and serve the API
-version shown in the Kind configurations above.
-
-Standalone binaries on clusters without these APIs, including Kubernetes
-**1.35**, must opt out with `--scheduler-feature-gates=GenericWorkload=false`.
-Helm disables this gate automatically on Kubernetes 1.35; on other clusters it
-can be disabled with `scheduler.featureGates.GenericWorkload=false`. The
-scheduler then skips Workload discovery and registration. Pods that reference a
-built-in PodGroup through `spec.schedulingGroup.podGroupName` are rejected with
-a clear scheduling failure before Slurm operations. Ordinary Pods, Jobs,
-JobSets, LeaderWorkerSets, and scheduler-plugins PodGroups retain their existing
-behavior when they do not reference a built-in PodGroup.
-
-For local Kubernetes 1.35 testing, use the `kubernetes-1-35` Skaffold profile.
-The CI matrix's `KUBERNETES_VERSION=v1.35.x` environment setting activates this
-profile automatically. Other test versions retain the default requirement.
+On install and upgrade, Helm enables native groups when the cluster serves both
+Workload and PodGroup in one of the API versions above. It also enables
+composite groups on Kubernetes 1.37 or newer when the cluster serves
+`scheduling.k8s.io/v1alpha3/CompositePodGroup`. Set explicit booleans under
+`scheduler.featureGates` to override discovery or render offline.
 
 After slurm-bridge assigns nodes to the gang, it sets `PodGroupScheduled=True`
 on 1.36 or `PodGroupInitiallyScheduled=True` on 1.37. These conditions record

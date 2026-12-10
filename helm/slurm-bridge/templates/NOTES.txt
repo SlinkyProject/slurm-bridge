@@ -1,0 +1,17 @@
+{{- /*
+SPDX-FileCopyrightText: Copyright (C) SchedMD LLC.
+SPDX-License-Identifier: Apache-2.0
+*/ -}}
+{{- $gates := include "slurm-bridge.workload.gates" . | fromYaml -}}
+{{- $api := include "slurm-bridge.workload.apiVersion" . -}}
+{{- $compositeAPI := "scheduling.k8s.io/v1alpha3/CompositePodGroup" -}}
+{{- if $gates.GenericWorkload -}}
+Native PodGroups enabled ({{ default "explicit override" $api }}).
+{{ if $gates.CompositePodGroup -}}
+CompositePodGroups enabled ({{ if .Capabilities.APIVersions.Has $compositeAPI }}{{ $compositeAPI }}{{ else }}explicit override{{ end }}).
+{{- else -}}
+CompositePodGroups disabled.
+{{- end -}}
+{{- else -}}
+Standard scheduling. {{ if and (not $api) (eq (toString ((.Values.scheduler.featureGates | default dict).GenericWorkload)) "auto") }}No supported Workload and PodGroup API pair was discovered.{{ else }}Native PodGroups disabled.{{ end }}
+{{- end }}

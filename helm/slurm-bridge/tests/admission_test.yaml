@@ -18,6 +18,10 @@ chart:
 capabilities:
   majorVersion: 1
   minorVersion: 37
+  apiVersions:
+    - scheduling.k8s.io/v1beta1/Workload
+    - scheduling.k8s.io/v1beta1/PodGroup
+    - scheduling.k8s.io/v1alpha3/CompositePodGroup
 kubernetesProvider:
   scheme:
     "v1/Secret":
