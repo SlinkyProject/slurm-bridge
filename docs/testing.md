@@ -111,15 +111,18 @@ release values are not retained, so add any required cluster-specific values to
 
 ## Specialized fixtures
 
-Install all optional Kind development fixtures:
+Install the default Kind DRA drivers:
 
 ```sh
 ./hack/kind.sh --extras slurm-bridge-dev
 ```
 
-This installs the CPU, example GPU, and NVIDIA GPU DRA drivers. Each driver can
-still be installed individually with `--dra-driver-cpu`, `--dra-example-driver`,
-or `--dra-driver-nvidia-gpu`.
+This installs the CPU and NVIDIA GPU DRA drivers. For a cluster using the
+example GPU driver, select `--dra-example-driver` individually. Use one GPU
+driver per worker on release 1.2. If an existing Kind cluster still has the old
+default installed, remove it with
+`helm uninstall dra-example-driver -n dra-example-driver` before switching to
+NVIDIA.
 
 NVIDIA GPU DRA normally requires GPU-equipped workers with the NVIDIA driver
 installed on the host. For local testing without GPUs, set `MOCK_NVML=true` to
@@ -135,13 +138,13 @@ Examples remain individually selectable:
 
 ```sh
 kubectl apply -f hack/examples/job/single.yaml
-kubectl apply -f hack/examples/dra/gpu-example/job.yaml
+kubectl apply -f hack/examples/dra/nvidia/job.yaml
 ```
 
 ## Demo
 
-Create the core stack, install all optional fixtures, and run a curated set of
-finite example workloads:
+Create the core stack and run the demo workloads. The demo uses mock NVIDIA GPUs
+by default. Set `MOCK_NVML=false` to use physical GPUs.
 
 ```sh
 make demo-start

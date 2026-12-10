@@ -647,7 +647,7 @@ KIND OPTIONS:
 
 HELM OPTIONS:
 	--all               Equivalent of: --core --extras
-	--extras            Install all DRA driver fixtures below.
+	--extras            Install the CPU and NVIDIA GPU DRA drivers.
 	--core              Install the slurm-bridge stack.
 	--prereqs           Install slurm-bridge prerequisites only.
 	--dra-driver-cpu    Install DRA driver: dra-driver-cpu
@@ -871,7 +871,6 @@ done
 
 if $OPT_EXTRAS; then
 	OPT_DRA_DRIVER_CPU=true
-	OPT_DRA_EXAMPLE_DRIVER=true
 	OPT_DRA_DRIVER_NVIDIA_GPU=true
 fi
 
