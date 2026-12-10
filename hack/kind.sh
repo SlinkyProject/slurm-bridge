@@ -561,6 +561,46 @@ function dra-driver-cpu::install() {
 	kubectl -n kube-system rollout status daemonset/dracpu --timeout=300s
 }
 
+function dra-driver-nvidia-gpu::install() {
+	local version="0.5.0"
+	local chart="oci://registry.k8s.io/dra-driver-nvidia/charts/dra-driver-nvidia-gpu"
+	local config_dir="$SCRIPT_DIR/dra-driver-nvidia-gpu"
+	local values_args=(--values "$config_dir/values.yaml")
+
+	if $MOCK_NVML; then
+		values_args+=(--values "$config_dir/mock-values.yaml")
+	fi
+
+	helm upgrade --install dra-driver-nvidia-gpu "$chart" \
+		--version "$version" \
+		--namespace dra-driver-nvidia-gpu \
+		--create-namespace \
+		"${values_args[@]}" \
+		--wait --timeout=180s
+}
+
+function nvml-mock::install() {
+	local digest="sha256:99e0de7e7c3292e9f814e15841c6c7a5bec8f64ce07620dd9f5c05ccb68b516e"
+	local chart="oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock@${digest}"
+	local config_dir="$SCRIPT_DIR/nvml-mock"
+
+	# Upstream republishes the 0.3.0 chart tag from main, so its templates can
+	# get ahead of the 0.3.0 image pinned in values.yaml. Pin the original 0.3.0
+	# release chart so the chart and image remain compatible.
+	helm upgrade --install nvml-mock "$chart" \
+		--namespace nvml-mock \
+		--create-namespace \
+		--values "$config_dir/values.yaml" \
+		--wait --timeout=180s
+}
+
+function nvml-mock::uninstall() {
+	helm uninstall nvml-mock \
+		--namespace nvml-mock \
+		--ignore-not-found \
+		--wait --timeout=180s
+}
+
 function main::help() {
 	cat <<EOF
 $(basename "$0") - Manage a kind cluster for a slurm-bridge slurm-bridge-demo
@@ -568,7 +608,7 @@ $(basename "$0") - Manage a kind cluster for a slurm-bridge slurm-bridge-demo
 	usage: $(basename "$0") [--config=KIND_CONFIG_PATH] [--existing-cluster]
 	        [--recreate|--delete]
 	        [--core|--prereqs][--extras][--all] [--registry=REPO]
-	        [--dra-example-driver] [--dra-driver-cpu]
+	        [--dra-example-driver] [--dra-driver-cpu] [--dra-driver-nvidia-gpu]
 	        [--slurm-node-mode=MODE]
 	        [--slurm-operator-repo=URL] [--slurm-operator-ref=REF]
 	        [--print-image] [-h|--help] [--debug] [KIND_CLUSTER_NAME]
@@ -587,11 +627,13 @@ KIND OPTIONS:
 
 HELM OPTIONS:
 	--all               Equivalent of: --core --extras
-	--extras            Equivalent of: --dra-driver-cpu --dra-example-driver
+	--extras            Install the CPU and NVIDIA GPU DRA drivers.
 	--core              Install the slurm-bridge stack.
 	--prereqs           Install slurm-bridge prerequisites only.
 	--dra-driver-cpu    Install DRA driver: dra-driver-cpu
 	--dra-example-driver Install DRA driver: dra-example-driver
+	--dra-driver-nvidia-gpu Install DRA driver: dra-driver-nvidia-gpu
+	                    Set MOCK_NVML=true to expose fake GPUs on Kind workers.
 
 SLURM OPTIONS:
 	--slurm-node-mode=MODE
@@ -655,6 +697,14 @@ function main() {
 	if $OPT_DRA_EXAMPLE_DRIVER; then
 		dra-example-driver::install
 	fi
+	if $OPT_DRA_DRIVER_NVIDIA_GPU; then
+		if $MOCK_NVML; then
+			nvml-mock::install
+		else
+			nvml-mock::uninstall
+		fi
+		dra-driver-nvidia-gpu::install
+	fi
 	if $OPT_PREREQS; then
 		slurm-bridge::prerequisites
 	elif $OPT_CORE; then
@@ -674,12 +724,22 @@ OPT_REGISTRY="${SKAFFOLD_DEFAULT_REPO:-}"
 OPT_EXTRAS=false
 OPT_DRA_DRIVER_CPU=false
 OPT_DRA_EXAMPLE_DRIVER=false
+OPT_DRA_DRIVER_NVIDIA_GPU=false
+MOCK_NVML="${MOCK_NVML:-false}"
 OPT_SLURM_OPERATOR_REPO="${SLURM_OPERATOR_REPO:-https://github.com/SlinkyProject/slurm-operator.git}"
 OPT_SLURM_OPERATOR_REF="${SLURM_OPERATOR_REF:-release-1.1}"
 OPT_SLURM_NODE_MODE="$SLURM_NODE_MODE_EXTERNAL"
 
+case "$MOCK_NVML" in
+true | false) ;;
+*)
+	echo "MOCK_NVML must be either true or false" >&2
+	exit 1
+	;;
+esac
+
 SHORT="+h"
-LONG="all,recreate,config:,print-image,delete,debug,existing-cluster,registry:,core,prereqs,extras,dra-driver-cpu,dra-example-driver,slurm-operator-repo:,slurm-operator-ref:,slurm-node-mode:,help"
+LONG="all,recreate,config:,print-image,delete,debug,existing-cluster,registry:,core,prereqs,extras,dra-driver-cpu,dra-example-driver,dra-driver-nvidia-gpu,slurm-operator-repo:,slurm-operator-ref:,slurm-node-mode:,help"
 OPTS="$(getopt -a --options "$SHORT" --longoptions "$LONG" -- "$@")"
 eval set -- "${OPTS}"
 while :; do
@@ -764,6 +824,10 @@ while :; do
 		OPT_DRA_EXAMPLE_DRIVER=true
 		shift
 		;;
+	--dra-driver-nvidia-gpu)
+		OPT_DRA_DRIVER_NVIDIA_GPU=true
+		shift
+		;;
 	--all)
 		OPT_CORE=true
 		OPT_EXTRAS=true
@@ -787,7 +851,7 @@ done
 
 if $OPT_EXTRAS; then
 	OPT_DRA_DRIVER_CPU=true
-	OPT_DRA_EXAMPLE_DRIVER=true
+	OPT_DRA_DRIVER_NVIDIA_GPU=true
 fi
 
 main "$@"

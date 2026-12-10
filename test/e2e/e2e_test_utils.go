@@ -37,6 +37,7 @@ import (
 
 const (
 	slurmNodeModeEnvironment    = "SLURM_NODE_MODE"
+	mockNVMLEnvironment         = "MOCK_NVML"
 	e2eCleanupEnvironment       = "E2E_CLEANUP"
 	slurmNodeModeExternal       = slurmNodeMode("external")
 	slurmNodeModeHybrid         = slurmNodeMode("hybrid")
@@ -57,15 +58,14 @@ const (
 	slurmWorkerDaemonSetMode    = "DaemonSet"
 	slurmJobStateCancelled      = "CANCELLED" //nolint:misspell // Slurm API spelling.
 	draCPUResource              = "deviceclass.resource.kubernetes.io/dra.cpu"
-	draExampleGPUResource       = "deviceclass.resource.kubernetes.io/gpu.example.com"
+	draNvidiaGPUResource        = "deviceclass.resource.kubernetes.io/gpu.nvidia.com"
+	nvidiaGPUPresentLabel       = "nvidia.com/gpu.present"
 	slurmBridgeReadinessTimeout = 3 * time.Minute
 	slurmWorkloadTimeout        = 10 * time.Minute
 	slurmCleanupTimeout         = 3 * time.Minute
 )
 
-var (
-	exampleGPUDeviceEnvironment = regexp.MustCompile(`(?m)^GPU_DEVICE_[0-9]+=(gpu-[0-9]+)$`)
-)
+var nvidiaSMIGPU = regexp.MustCompile(`(?m)^GPU [0-9]+: .+ \(UUID: GPU-[^)]+\)$`)
 
 type slurmNodeMode string
 
@@ -86,6 +86,18 @@ func parseSlurmNodeModeFromEnvironment() (slurmNodeMode, error) {
 		value = string(slurmNodeModeExternal)
 	}
 	return parseSlurmNodeMode(value)
+}
+
+func parseMockNVMLFromEnvironment() (bool, error) {
+	value := os.Getenv(mockNVMLEnvironment)
+	if value == "" {
+		return false, nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean, got %q: %w", mockNVMLEnvironment, value, err)
+	}
+	return enabled, nil
 }
 
 func parseE2ECleanupFromEnvironment() (bool, error) {
@@ -610,7 +622,7 @@ func testSlurmBridgePodScheduling() types.Feature {
 		Feature()
 }
 
-func testSlurmBridgeDRAResourceScheduling(exclusive bool) types.Feature {
+func testSlurmBridgeDRAResourceScheduling(exclusive, requestNvidiaGPU bool) types.Feature {
 	podName := envconf.RandomName("pod-dra-e2e", 32)
 	exclusiveValue := "false"
 	featureName := "Non-exclusive DRA resources allocated to container"
@@ -636,17 +648,21 @@ func testSlurmBridgeDRAResourceScheduling(exclusive bool) types.Feature {
 						Requests: corev1.ResourceList{
 							corev1.ResourceMemory: resource.MustParse("100Mi"),
 							draCPUResource:        resource.MustParse("1"),
-							draExampleGPUResource: resource.MustParse("1"),
 						},
 						Limits: corev1.ResourceList{
 							corev1.ResourceMemory: resource.MustParse("100Mi"),
 							draCPUResource:        resource.MustParse("1"),
-							draExampleGPUResource: resource.MustParse("1"),
 						},
 					},
 				},
 			},
 		},
+	}
+
+	if requestNvidiaGPU {
+		resources := &pod.Spec.Containers[0].Resources
+		resources.Requests[draNvidiaGPUResource] = resource.MustParse("1")
+		resources.Limits[draNvidiaGPUResource] = resource.MustParse("1")
 	}
 
 	return features.New(featureName).
@@ -686,7 +702,7 @@ func testSlurmBridgeDRAResourceScheduling(exclusive bool) types.Feature {
 			}
 			return ctx
 		}).
-		Assess("container CPU set matches DRA allocation", func(ctx context.Context, t *testing.T, config *envconf.Config) context.Context {
+		Assess("container devices match the DRA allocation", func(ctx context.Context, t *testing.T, config *envconf.Config) context.Context {
 			environment, err := execInPod(ctx, config, pod, "env")
 			if err != nil {
 				t.Fatalf("failed to read container environment: %v", err)
@@ -710,23 +726,15 @@ func testSlurmBridgeDRAResourceScheduling(exclusive bool) types.Feature {
 			if !effective.Equals(allocated) {
 				t.Fatalf("container effective CPU set %s does not match DRA allocation %s", effective.String(), allocated.String())
 			}
-			return ctx
-		}).
-		Assess("container has example GPU allocation", func(ctx context.Context, t *testing.T, config *envconf.Config) context.Context {
-			environment, err := execInPod(ctx, config, pod, "env")
-			if err != nil {
-				t.Fatalf("failed to read container environment: %v", err)
-			}
-			matches := exampleGPUDeviceEnvironment.FindAllStringSubmatch(environment, -1)
-			if len(matches) != 1 {
-				t.Fatalf("container has %d example GPU allocations, want 1", len(matches))
+			if requestNvidiaGPU {
+				assertSingleNvidiaDevice(ctx, t, config, pod)
 			}
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, config *envconf.Config) context.Context {
 			if t.Failed() {
 				captureFailureDiagnostics(t, featureName,
-					slurmBridgeNamespace, slurmNamespace, slinkyNamespace, "kube-system", "dra-example-driver")
+					slurmBridgeNamespace, slurmNamespace, slinkyNamespace, "kube-system", "dra-driver-nvidia-gpu")
 			}
 			if !e2eCleanupEnabled(t) {
 				return ctx
@@ -734,6 +742,135 @@ func testSlurmBridgeDRAResourceScheduling(exclusive bool) types.Feature {
 			crClient, err := getControllerRuntimeClient(config)
 			if err != nil {
 				t.Errorf("failed to get client for DRA pod cleanup: %v", err)
+				return ctx
+			}
+			deletePodAndAssertCleanup(ctx, t, config, crClient, pod)
+			return ctx
+		}).
+		Feature()
+}
+
+func assertSingleNvidiaDevice(ctx context.Context, t *testing.T, config *envconf.Config, pod *corev1.Pod) {
+	t.Helper()
+	deviceOutput, err := execInPod(ctx, config, pod, "sh", "-c",
+		`for device in /dev/nvidia[0-9]*; do [ ! -e "$device" ] || echo "$device"; done`)
+	if err != nil {
+		t.Fatalf("failed to list NVIDIA GPU device nodes: %v", err)
+	}
+	devices := strings.Fields(deviceOutput)
+	if len(devices) != 1 {
+		t.Fatalf("container has %d NVIDIA GPU device nodes, want 1: %q", len(devices), deviceOutput)
+	}
+}
+
+func testSlurmBridgeNvidiaGPUResourceScheduling(required bool) types.Feature {
+	podName := envconf.RandomName("pod-dra-nvidia-e2e", 32)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      podName,
+			Namespace: slurmBridgeNamespace,
+		},
+		Spec: corev1.PodSpec{
+			SchedulerName: slurmBridgeScheduler,
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{
+				{
+					Name:    podName,
+					Image:   "ubuntu:24.04",
+					Command: []string{"sh", "-c", "sleep 300"},
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("1"),
+							corev1.ResourceMemory: resource.MustParse("100Mi"),
+							draNvidiaGPUResource:  resource.MustParse("1"),
+						},
+						Limits: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("1"),
+							corev1.ResourceMemory: resource.MustParse("100Mi"),
+							draNvidiaGPUResource:  resource.MustParse("1"),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	return features.New("NVIDIA DRA GPU allocated to container").
+		Setup(func(ctx context.Context, t *testing.T, config *envconf.Config) context.Context {
+			crClient, err := getControllerRuntimeClient(config)
+			if err != nil {
+				t.Fatalf("failed to get client: %v", err)
+			}
+
+			gpuNodes := &corev1.NodeList{}
+			if err := crClient.List(ctx, gpuNodes, client.MatchingLabels{
+				slurmBridgeWorkerLabel: "worker",
+				nvidiaGPUPresentLabel:  "true",
+			}); err != nil {
+				t.Fatalf("failed to list NVIDIA GPU nodes: %v", err)
+			}
+			if len(gpuNodes.Items) == 0 {
+				if required {
+					t.Fatal("MOCK_NVML is enabled, but no Slurm Bridge worker exposes NVIDIA GPUs")
+				}
+				t.Skip("no Slurm Bridge worker exposes NVIDIA GPUs")
+			}
+
+			if err := crClient.Create(ctx, pod); err != nil {
+				t.Fatalf("failed to create NVIDIA DRA pod: %v", err)
+			}
+			return ctx
+		}).
+		Assess("pod runs on Slurm Bridge worker node", func(ctx context.Context, t *testing.T, config *envconf.Config) context.Context {
+			crClient, err := getControllerRuntimeClient(config)
+			if err != nil {
+				t.Fatalf("failed to get client: %v", err)
+			}
+			if err := wait.For(func(ctx context.Context) (bool, error) {
+				if err := crClient.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+					return false, err
+				}
+				if pod.Status.Phase == corev1.PodFailed {
+					return false, fmt.Errorf("NVIDIA DRA pod failed: %s", pod.Status.Message)
+				}
+				return pod.Status.Phase == corev1.PodRunning, nil
+			}, wait.WithContext(ctx), wait.WithTimeout(slurmWorkloadTimeout), wait.WithInterval(5*time.Second)); err != nil {
+				t.Fatalf("NVIDIA DRA pod never reached Running: %v; observed status: %s", err, statusJSON(pod.Status))
+			}
+
+			node := &corev1.Node{}
+			if err := crClient.Get(ctx, client.ObjectKey{Name: pod.Spec.NodeName}, node); err != nil {
+				t.Fatalf("failed to get node %s: %v", pod.Spec.NodeName, err)
+			}
+			if node.Labels[slurmBridgeWorkerLabel] != "worker" {
+				t.Fatalf("NVIDIA DRA pod ran on node %s which is not a Slurm Bridge worker", pod.Spec.NodeName)
+			}
+			return ctx
+		}).
+		Assess("container has one NVIDIA GPU plumbed in", func(ctx context.Context, t *testing.T, config *envconf.Config) context.Context {
+			assertSingleNvidiaDevice(ctx, t, config, pod)
+
+			nvidiaSMIOutput, err := execInPod(ctx, config, pod, "nvidia-smi", "-L")
+			if err != nil {
+				t.Fatalf("failed to query the NVIDIA GPU from the container: %v", err)
+			}
+			matches := nvidiaSMIGPU.FindAllString(nvidiaSMIOutput, -1)
+			if len(matches) != 1 {
+				t.Fatalf("container sees %d NVIDIA GPUs through nvidia-smi, want 1: %q", len(matches), nvidiaSMIOutput)
+			}
+			return ctx
+		}).
+		Teardown(func(ctx context.Context, t *testing.T, config *envconf.Config) context.Context {
+			if t.Failed() {
+				captureFailureDiagnostics(t, "NVIDIA DRA GPU allocated to container",
+					slurmBridgeNamespace, "slurm", "dra-driver-nvidia-gpu", "nvml-mock")
+			}
+			if !e2eCleanupEnabled(t) {
+				return ctx
+			}
+			crClient, err := getControllerRuntimeClient(config)
+			if err != nil {
+				t.Errorf("failed to get client for NVIDIA DRA pod cleanup: %v", err)
 				return ctx
 			}
 			deletePodAndAssertCleanup(ctx, t, config, crClient, pod)

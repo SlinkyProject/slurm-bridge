@@ -108,9 +108,10 @@ DEMO_WORKLOADS := \
 	hack/examples/job/single.yaml \
 	hack/examples/jobset/single.yaml \
 	hack/examples/podgroup/sleep.yaml \
-	hack/examples/dra/gpu-example/job.yaml
+	hack/examples/dra/nvidia/job.yaml
 
 .PHONY: demo-start
+demo-start: export MOCK_NVML ?= true
 demo-start: kind-start ## Create the demo stack and run example workloads.
 	./hack/kind.sh --extras $(KIND_CLUSTER_NAME)
 	@set -e; for file in $(DEMO_WORKLOADS); do \
