@@ -2,6 +2,7 @@
 SPDX-FileCopyrightText: Copyright (C) SchedMD LLC.
 SPDX-License-Identifier: Apache-2.0
 */}}
+{{- $workload := include "slurm-bridge.workload.gates" . | fromYaml }}
 
 apiVersion: v1
 kind: ConfigMap
@@ -42,7 +43,7 @@ data:
         preEnqueue:
           enabled:
           - name: 'SchedulingGates'
-          {{- if and (eq (include "slurm-bridge.genericWorkload.enabled" .) "true") (eq (include "slurm-bridge.scheduler.supportsWorkloadAPI" .) "true") }}
+          {{- if $workload.GenericWorkload }}
           - name: 'GangScheduling'
           {{- end }}
         preFilter:
@@ -59,7 +60,7 @@ data:
         postFilter:
           enabled:
           - name: 'SlurmBridge'
-        {{- if and (eq (include "slurm-bridge.genericWorkload.enabled" .) "true") (eq (include "slurm-bridge.scheduler.supportsWorkloadAPI" .) "true") }}
+        {{- if $workload.GenericWorkload }}
         podGroupPostFilter:
           enabled:
           - name: 'SlurmBridge'

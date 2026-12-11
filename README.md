@@ -144,10 +144,7 @@ kubectl create secret generic slurm-bridge-token --namespace=slurm --from-litera
 
 Install the slurm-bridge scheduler after configuring the
 [quickstart prerequisites](./docs/quickstart.md#pre-requisites), including
-cert-manager for the default webhook certificates. The default configuration
-requires the built-in Workload and PodGroup APIs on Kubernetes 1.36 or newer.
-Helm automatically disables native group scheduling on Kubernetes 1.35; see
-[Built-in PodGroup](./docs/podgroup.md) for cluster configuration.
+cert-manager for the default webhook certificates.
 
 ```sh
 helm install slurm-bridge oci://ghcr.io/slinkyproject/charts/slurm-bridge \

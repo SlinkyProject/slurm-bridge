@@ -57,42 +57,67 @@ Determine scheduler image reference (repo:tag)
 {{ printf "%s:%s" (include "slurm-bridge.scheduler.image.repository" .) (include "slurm-bridge.scheduler.image.tag" .) | quote }}
 {{- end }}
 
-{{/*
-Determine whether the Kubernetes version supports built-in Workload APIs
-*/}}
-{{- define "slurm-bridge.scheduler.supportsWorkloadAPI" -}}
-{{- semverCompare ">=1.36-0" .Capabilities.KubeVersion.Version -}}
-{{- end }}
-
-{{/*
-Use the same native Workload gate for all components, default-on where supported.
-*/}}
-{{- define "slurm-bridge.genericWorkload.enabled" -}}
-{{- $gates := .Values.scheduler.featureGates | default dict -}}
-{{- if ne (include "slurm-bridge.scheduler.supportsWorkloadAPI" .) "true" -}}
-false
-{{- else if hasKey $gates "GenericWorkload" -}}
-{{- $gates.GenericWorkload -}}
-{{- else -}}
-true
+{{/* Prefer the same complete API pair as the scheduler's workload client. */}}
+{{- define "slurm-bridge.workload.apiVersion" -}}
+{{- range $version := list "scheduling.k8s.io/v1beta1" "scheduling.k8s.io/v1alpha2" -}}
+  {{- $workload := $.Capabilities.APIVersions.Has (printf "%s/Workload" $version) -}}
+  {{- $podGroup := $.Capabilities.APIVersions.Has (printf "%s/PodGroup" $version) -}}
+  {{- if and $workload $podGroup -}}
+    {{- $version -}}
+    {{- break -}}
+  {{- else if or $workload $podGroup -}}
+    {{- /* The runtime client rejects an incomplete preferred version. */ -}}
+    {{- break -}}
+  {{- end -}}
 {{- end -}}
-{{- end }}
+{{- end -}}
 
-{{/*
-List compatible scheduler feature gates. The 1.36 API adapter supports ordinary
-PodGroups; hierarchy gates require the 1.37 APIs and native scheduling enabled.
-*/}}
+{{/* Resolve chart-only "auto" values before passing booleans to the binaries. */}}
+{{- define "slurm-bridge.workload.gates" -}}
+{{- $gates := .Values.scheduler.featureGates | default dict -}}
+{{- range $name := list "GenericWorkload" "CompositePodGroup" "TopologyAwareWorkloadScheduling" -}}
+  {{- if hasKey $gates $name -}}
+    {{- $value := index $gates $name -}}
+    {{- if not (or (kindIs "bool" $value) (and (kindIs "string" $value) (eq $value "auto"))) -}}
+      {{- fail (printf "scheduler.featureGates.%s must be auto, true, or false" $name) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $native := ne (include "slurm-bridge.workload.apiVersion" .) "" -}}
+{{- if kindIs "bool" $gates.GenericWorkload -}}
+  {{- $native = $gates.GenericWorkload -}}
+{{- end -}}
+{{- $native = and $native (semverCompare ">=1.36-0" .Capabilities.KubeVersion.Version) -}}
+{{- $resolved := dict "GenericWorkload" $native -}}
+{{- $supportsHierarchy := semverCompare ">=1.37-0" .Capabilities.KubeVersion.Version -}}
+{{- if and $supportsHierarchy (not $native) (not (kindIs "bool" $gates.GenericWorkload)) (kindIs "bool" $gates.CompositePodGroup) $gates.CompositePodGroup -}}
+  {{- fail "CompositePodGroup=true requires native Workload and PodGroup APIs. Set GenericWorkload=true to require them when rendering offline." -}}
+{{- end -}}
+{{- if and $native $supportsHierarchy -}}
+  {{- $composite := .Capabilities.APIVersions.Has "scheduling.k8s.io/v1alpha3/CompositePodGroup" -}}
+  {{- if kindIs "bool" $gates.CompositePodGroup -}}
+    {{- $composite = $gates.CompositePodGroup -}}
+  {{- end -}}
+  {{- $topology := $composite -}}
+  {{- if kindIs "bool" $gates.TopologyAwareWorkloadScheduling -}}
+    {{- $topology = $gates.TopologyAwareWorkloadScheduling -}}
+  {{- end -}}
+  {{- if and $composite (not $topology) (kindIs "bool" $gates.CompositePodGroup) -}}
+    {{- fail "scheduler.featureGates.CompositePodGroup=true requires TopologyAwareWorkloadScheduling=true or auto" -}}
+  {{- end -}}
+  {{- $_ := set $resolved "CompositePodGroup" (and $composite $topology) -}}
+  {{- $_ := set $resolved "TopologyAwareWorkloadScheduling" $topology -}}
+{{- end -}}
+{{- toYaml $resolved -}}
+{{- end -}}
+
+{{/* The scheduler accepts only boolean feature gates. */}}
 {{- define "slurm-bridge.scheduler.featureGates" -}}
-{{- $featureGates := list }}
-{{- $gates := deepCopy (.Values.scheduler.featureGates | default dict) }}
-{{- $enabled := eq (include "slurm-bridge.genericWorkload.enabled" .) "true" }}
-{{- $_ := set $gates "GenericWorkload" $enabled }}
-{{- $hierarchyGates := list "CompositePodGroup" "TopologyAwareWorkloadScheduling" }}
-{{- $supportsHierarchy := and $enabled (semverCompare ">=1.37-0" .Capabilities.KubeVersion.Version) }}
-{{- range $name, $value := $gates }}
-    {{- if or $supportsHierarchy (not (has $name $hierarchyGates)) }}
-    {{- $featureGates = append $featureGates (printf "%s=%t" $name $value) }}
-    {{- end }}
-{{- end }}
-{{- join "," $featureGates }}
+{{- $gates := omit (.Values.scheduler.featureGates | default dict) "GenericWorkload" "CompositePodGroup" "TopologyAwareWorkloadScheduling" -}}
+{{- $gates = merge $gates (include "slurm-bridge.workload.gates" . | fromYaml) -}}
+{{- $args := list -}}
+{{- range $name, $value := $gates -}}
+  {{- $args = append $args (printf "%s=%t" $name $value) -}}
+{{- end -}}
+{{- join "," $args -}}
 {{- end }}
