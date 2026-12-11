@@ -140,9 +140,22 @@ func (r *realSlurmControl) MakeNodeDrain(ctx context.Context, node *corev1.Node,
 		return err
 	}
 
-	if slurmutils.GetStateAsSet(slurmNode.State).Has(api.V0044NodeStateDRAIN) {
-		logger.V(1).Info("node is already drained, skipping drain request",
-			"node", slurmNode.GetKey(), "nodeState", slurmNode.State)
+	if shouldSkipDrain(ctx, slurmNode) {
+		return nil
+	}
+
+	// The cache may only skip a drain. A direct read must confirm that the node is still
+	// undrained, since an admin may have drained it with their own reason since the last
+	// refresh. Draining over that drain would replace its reason with the bridge's, and the
+	// next undrain would then lift it.
+	slurmNode = &api.V0044Node{}
+	if err := r.Get(ctx, key, slurmNode, &slurmclient.GetOptions{SkipCache: true}); err != nil {
+		if errors.Is(err, slurmerrors.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if shouldSkipDrain(ctx, slurmNode) {
 		return nil
 	}
 
@@ -204,6 +217,15 @@ func (r *realSlurmControl) MakeNodeUndrain(ctx context.Context, node *corev1.Nod
 	}
 
 	return nil
+}
+
+func shouldSkipDrain(ctx context.Context, slurmNode *api.V0044Node) bool {
+	if !slurmutils.GetStateAsSet(slurmNode.State).Has(api.V0044NodeStateDRAIN) {
+		return false
+	}
+	log.FromContext(ctx).V(1).Info("node is already drained, skipping drain request",
+		"node", slurmNode.GetKey(), "nodeState", slurmNode.State, "nodeReason", ptr.Deref(slurmNode.Reason, ""))
+	return true
 }
 
 func shouldSkipUndrain(ctx context.Context, slurmNode *api.V0044Node) bool {

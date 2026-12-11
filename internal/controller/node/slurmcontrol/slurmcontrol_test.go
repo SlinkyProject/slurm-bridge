@@ -214,6 +214,103 @@ func Test_realSlurmControl_MakeNodeDrain(t *testing.T) {
 	}
 }
 
+func Test_realSlurmControl_MakeNodeDrain_rechecksBeforeDraining(t *testing.T) {
+	nodeWithState := func(state api.V0044NodeState, reason string) *api.V0044Node {
+		return &api.V0044Node{
+			Name:   ptr.To("node-0"),
+			State:  ptr.To([]api.V0044NodeState{state}),
+			Reason: ptr.To(reason),
+		}
+	}
+	adminDrain := nodeWithState(api.V0044NodeStateDRAIN, "administrator maintenance")
+	idle := nodeWithState(api.V0044NodeStateIDLE, "")
+	tests := []struct {
+		name          string
+		cached        *api.V0044Node
+		live          *api.V0044Node
+		wantLiveReads int
+		wantUpdates   int
+	}{
+		{
+			name: "missing node does not require a live read",
+		},
+		{
+			name:   "drained node does not require a live read",
+			cached: adminDrain,
+		},
+		{
+			name:          "idle node is rechecked before draining",
+			cached:        idle,
+			live:          idle,
+			wantLiveReads: 1,
+			wantUpdates:   1,
+		},
+		{
+			name:          "administrator drain made since the last cache refresh is preserved",
+			cached:        idle,
+			live:          adminDrain,
+			wantLiveReads: 1,
+		},
+		{
+			name:          "node removed since the last cache refresh is ignored",
+			cached:        idle,
+			wantLiveReads: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cachedReads, liveReads, updates := 0, 0, 0
+			funcs := interceptor.Funcs{
+				Get: func(ctx context.Context, key object.ObjectKey, obj object.Object, opts ...slurmclient.GetOption) error {
+					options := &slurmclient.GetOptions{}
+					options.ApplyOptions(opts)
+					if options.RefreshCache || options.WaitRefreshCache {
+						t.Fatal("drain must not force or wait for a cache refresh")
+					}
+					if key != "node-0" {
+						t.Fatalf("unexpected node key %q", key)
+					}
+					node := tt.cached
+					if options.SkipCache {
+						liveReads++
+						node = tt.live
+					} else {
+						cachedReads++
+					}
+					if node == nil {
+						return slurmerrors.ErrNotFound
+					}
+					*obj.(*api.V0044Node) = *node.DeepCopy()
+					return nil
+				},
+				Update: func(ctx context.Context, obj object.Object, req any, opts ...slurmclient.UpdateOption) error {
+					updates++
+					if liveReads != 1 {
+						t.Fatal("drain must be confirmed by a live read")
+					}
+					want := api.V0044UpdateNodeMsg{
+						State:  ptr.To([]api.V0044UpdateNodeMsgState{api.V0044UpdateNodeMsgStateDRAIN}),
+						Reason: ptr.To("slurm-bridge: test"),
+					}
+					if !apiequality.Semantic.DeepEqual(req, want) {
+						t.Errorf("Update() request = %#v, want %#v", req, want)
+					}
+					return nil
+				},
+			}
+			r := &realSlurmControl{Client: fake.NewClientBuilder().WithInterceptorFuncs(funcs).Build()}
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-0"}}
+			if err := r.MakeNodeDrain(context.Background(), node, "test"); err != nil {
+				t.Fatalf("MakeNodeDrain() error = %v", err)
+			}
+			if cachedReads != 1 || liveReads != tt.wantLiveReads || updates != tt.wantUpdates {
+				t.Errorf("cached reads/live reads/updates = %d/%d/%d, want 1/%d/%d",
+					cachedReads, liveReads, updates, tt.wantLiveReads, tt.wantUpdates)
+			}
+		})
+	}
+}
+
 func Test_realSlurmControl_MakeNodeUndrain(t *testing.T) {
 	nodeWithState := func(state api.V0044NodeState, reason string) *api.V0044Node {
 		return &api.V0044Node{
