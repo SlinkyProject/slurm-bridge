@@ -487,6 +487,14 @@ var _ = Describe("syncState()", func() {
 					},
 					Spec: corev1.NodeSpec{Unschedulable: true},
 				},
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "nodeset-0"},
+					Spec:       corev1.NodeSpec{Unschedulable: false},
+				},
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "nodeset-1"},
+					Spec:       corev1.NodeSpec{Unschedulable: true},
+				},
 			},
 		}
 		k8sClient := fake.NewFakeClient(nodeList)
@@ -499,6 +507,18 @@ var _ = Describe("syncState()", func() {
 				{Name: ptr.To("bridged-1")},
 				{Name: ptr.To("bridged-2")},
 				{Name: ptr.To("bridged-3")},
+				{
+					// Drained by slurm-bridge before slurm-operator propagated its cordons.
+					Name:    ptr.To("nodeset-0"),
+					Comment: ptr.To(`{"namespace":"slurm","podName":"slurm-worker-slurm-bridge-aaaaa","node":"nodeset-0"}`),
+					State:   ptr.To([]api.V0044NodeState{api.V0044NodeStateIDLE, api.V0044NodeStateDRAIN}),
+					Reason:  ptr.To("slurm-bridge: Corresponding Kubernetes node (nodeset-0) is unschedulable"),
+				},
+				{
+					Name:    ptr.To("nodeset-1"),
+					Comment: ptr.To(`{"namespace":"slurm","podName":"slurm-worker-slurm-bridge-bbbbb","node":"nodeset-1"}`),
+					State:   ptr.To([]api.V0044NodeState{api.V0044NodeStateIDLE}),
+				},
 			},
 		}
 		updateFn := func(_ context.Context, obj object.Object, req any, opts ...slurmclient.UpdateOption) error {
@@ -670,6 +690,50 @@ var _ = Describe("syncState()", func() {
 			isDrain, err := controllerReconciler.slurmControl.IsNodeDrain(ctx, checkNode)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrain).To(BeTrue())
+		})
+
+		It("Should leave the cordon of a slurm-operator NodeSet node to slurm-operator", func() {
+			By("syncState()")
+			nodeName := "nodeset-1"
+			req := reconcile.Request{
+				NamespacedName: types.NamespacedName{
+					Name: nodeName,
+				},
+			}
+			err := controllerReconciler.syncState(ctx, req, true)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("Check node status")
+			checkNode := &corev1.Node{}
+			objKey := client.ObjectKey{Name: nodeName}
+			err = controllerReconciler.Get(ctx, objKey, checkNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(checkNode.Spec.Unschedulable).To(BeTrue())
+			isDrain, err := controllerReconciler.slurmControl.IsNodeDrain(ctx, checkNode)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(isDrain).To(BeFalse())
+		})
+
+		It("Should still lift its own earlier drain of a slurm-operator NodeSet node", func() {
+			By("syncState()")
+			nodeName := "nodeset-0"
+			req := reconcile.Request{
+				NamespacedName: types.NamespacedName{
+					Name: nodeName,
+				},
+			}
+			err := controllerReconciler.syncState(ctx, req, true)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("Check node status")
+			checkNode := &corev1.Node{}
+			objKey := client.ObjectKey{Name: nodeName}
+			err = controllerReconciler.Get(ctx, objKey, checkNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(checkNode.Spec.Unschedulable).To(BeFalse())
+			isDrain, err := controllerReconciler.slurmControl.IsNodeDrain(ctx, checkNode)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(isDrain).To(BeFalse())
 		})
 	})
 })

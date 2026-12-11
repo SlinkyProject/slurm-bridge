@@ -45,6 +45,9 @@ func (c *drainingSocketControl) NodeNeedsRecreate(context.Context, *corev1.Node,
 func (c *drainingSocketControl) IsNodeExternal(context.Context, *corev1.Node) (bool, error) {
 	return c.external, nil
 }
+func (c *drainingSocketControl) IsNodeManagedByNodeSet(context.Context, *corev1.Node) (bool, error) {
+	return false, nil
+}
 func (c *drainingSocketControl) DisableNodeGRESCompatibility(context.Context, *corev1.Node) error {
 	c.disabled++
 	return c.disableErr

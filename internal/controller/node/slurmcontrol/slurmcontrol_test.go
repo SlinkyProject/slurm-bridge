@@ -488,6 +488,63 @@ func Test_realSlurmControl_IsNodeExternal(t *testing.T) {
 	}
 }
 
+func Test_realSlurmControl_IsNodeManagedByNodeSet(t *testing.T) {
+	podInfo := `{"namespace":"slurm","podName":"slurm-worker-slurm-bridge-abcde","node":"node-0","nodeSetName":"slurm-worker-slurm-bridge"}`
+	tests := []struct {
+		name      string
+		slurmNode *api.V0044Node
+		want      bool
+	}{
+		{
+			name: "missing node",
+		},
+		{
+			name:      "NodeSet pod on this Kubernetes node",
+			slurmNode: &api.V0044Node{Name: ptr.To("node-0"), Comment: ptr.To(podInfo)},
+			want:      true,
+		},
+		{
+			name: "NodeSet pod on another Kubernetes node",
+			slurmNode: &api.V0044Node{Name: ptr.To("node-0"),
+				Comment: ptr.To(`{"namespace":"slurm","podName":"slurm-worker-slinky-0","node":"node-1"}`)},
+		},
+		{
+			name:      "host slurmd without a comment",
+			slurmNode: &api.V0044Node{Name: ptr.To("node-0")},
+		},
+		{
+			name:      "administrator comment",
+			slurmNode: &api.V0044Node{Name: ptr.To("node-0"), Comment: ptr.To("rack 4, PSU replaced")},
+		},
+		{
+			name:      "JSON comment without pod information",
+			slurmNode: &api.V0044Node{Name: ptr.To("node-0"), Comment: ptr.To(`{"node":"node-0"}`)},
+		},
+		{
+			name: "external node registered by slurm-bridge",
+			slurmNode: &api.V0044Node{Name: ptr.To("node-0"), Comment: ptr.To(podInfo),
+				State: ptr.To([]api.V0044NodeState{api.V0044NodeStateIDLE, api.V0044NodeStateEXTERNAL})},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			builder := fake.NewClientBuilder()
+			if tt.slurmNode != nil {
+				builder = builder.WithObjects(tt.slurmNode)
+			}
+			r := &realSlurmControl{Client: builder.Build()}
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-0"}}
+			got, err := r.IsNodeManagedByNodeSet(context.Background(), node)
+			if err != nil {
+				t.Fatalf("IsNodeManagedByNodeSet() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("IsNodeManagedByNodeSet() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func Test_realSlurmControl_IsNodeDrained(t *testing.T) {
 	ctx := context.Background()
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-0"}}

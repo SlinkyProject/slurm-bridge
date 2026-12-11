@@ -171,8 +171,20 @@ func (r *NodeReconciler) syncState(ctx context.Context, req reconcile.Request, a
 
 	// `kubectl [cordon|drain] $NODE` will make nodes unschedulable.
 	if node.Spec.Unschedulable {
-		reason := fmt.Sprintf("Corresponding Kubernetes node (%s) is unschedulable", klog.KObj(node))
 		slurmNode := nodeutils.GetSlurmNodeName(node)
+		// slurm-operator drains the Slurm nodes of its NodeSet pods on a cordoned Kubernetes
+		// node itself, with the reason given on the Kubernetes node. It leaves drains that are
+		// not its own alone, so draining such a node first would hide that reason.
+		managedByNodeSet, err := r.slurmControl.IsNodeManagedByNodeSet(ctx, node)
+		if err != nil {
+			return err
+		}
+		if managedByNodeSet {
+			logger.V(1).Info("not draining Slurm node, slurm-operator propagates the cordon",
+				"node", klog.KObj(node), "slurmNode", slurmNode)
+			return nil
+		}
+		reason := fmt.Sprintf("Corresponding Kubernetes node (%s) is unschedulable", klog.KObj(node))
 		logger.V(1).Info("draining Slurm node, Kubernetes node is unschedulable",
 			"node", klog.KObj(node), "slurmNode", slurmNode, "reason", reason)
 		if err := r.slurmControl.MakeNodeDrain(ctx, node, reason); err != nil {
