@@ -1,7 +1,6 @@
 ---
 configFiles:
   gres.conf: |
-    Name=gpu Type=gpu.example.com File=/dev/tty[10-13] Count=4
     Name=gpu Type=gpu.nvidia.com File=/dev/tty[20-27] Count=8
   topology.yaml: |
     ---
@@ -34,7 +33,7 @@ nodesets:
         repository: docker.io/library/alpine
         tag: latest
       resources: {}
-    extraConf: Gres=gpu:gpu.example.com:4,gpu:gpu.nvidia.com:8
+    extraConf: Gres=gpu:gpu.nvidia.com:8
     partition:
       enabled: true
     podSpec:

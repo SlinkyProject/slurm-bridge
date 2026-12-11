@@ -16,8 +16,8 @@ spec:
         requests:
           cpu: '1'
           memory: 100Mi
-          deviceclass.resource.kubernetes.io/gpu.example.com: '1'
+          deviceclass.resource.kubernetes.io/gpu.nvidia.com: '1'
         limits:
           cpu: '1'
           memory: 100Mi
-          deviceclass.resource.kubernetes.io/gpu.example.com: '1'
+          deviceclass.resource.kubernetes.io/gpu.nvidia.com: '1'

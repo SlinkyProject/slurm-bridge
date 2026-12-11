@@ -41,11 +41,11 @@ func TestScheduling(t *testing.T) {
 		testKubernetesCancellation(),
 		testSlurmCancellation(),
 		testSlurmBridgePodScheduling(),
-		testSlurmBridgeDRAResourceScheduling(false),
+		testSlurmBridgeDRAResourceScheduling(false, requireNvidiaGPU),
 		testSlurmBridgeNvidiaGPUResourceScheduling(requireNvidiaGPU),
 	}
 	if nodeMode == slurmNodeModeExternal {
-		testFeatures = append(testFeatures, testSlurmBridgeDRAResourceScheduling(true))
+		testFeatures = append(testFeatures, testSlurmBridgeDRAResourceScheduling(true, requireNvidiaGPU))
 	} else {
 		testFeatures = append(testFeatures, testHybridSlurmBatchScheduling())
 	}
