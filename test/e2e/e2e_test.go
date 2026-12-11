@@ -17,6 +17,10 @@ func TestScheduling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireNvidiaGPU, err := parseMockNVMLFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := parseE2ECleanupFromEnvironment(); err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +38,11 @@ func TestScheduling(t *testing.T) {
 		testKubernetesCancellation(),
 		testSlurmCancellation(),
 		testSlurmBridgePodScheduling(),
-		testSlurmBridgeDRAResourceScheduling(false),
+		testSlurmBridgeDRAResourceScheduling(false, requireNvidiaGPU),
+		testSlurmBridgeNvidiaGPUResourceScheduling(requireNvidiaGPU),
 	}
 	if nodeMode == slurmNodeModeExternal {
-		testFeatures = append(testFeatures, testSlurmBridgeDRAResourceScheduling(true))
+		testFeatures = append(testFeatures, testSlurmBridgeDRAResourceScheduling(true, requireNvidiaGPU))
 	} else {
 		testFeatures = append(testFeatures, testHybridSlurmBatchScheduling())
 	}
