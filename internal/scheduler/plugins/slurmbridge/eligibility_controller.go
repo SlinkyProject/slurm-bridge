@@ -12,9 +12,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/tools/cache"
+	resourcehelper "k8s.io/component-helpers/resource"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/pkg/features"
@@ -23,22 +25,29 @@ import (
 	"k8s.io/kubernetes/pkg/scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/names"
 	frameworkruntime "k8s.io/kubernetes/pkg/scheduler/framework/runtime"
+	schedulerutil "k8s.io/kubernetes/pkg/scheduler/util"
+	"k8s.io/utils/lru"
 	"k8s.io/utils/ptr"
 
 	"github.com/SlinkyProject/slurm-bridge/internal/utils/slurmjobir"
 )
 
+// Each entry stores the latest filter result for one Pod UID and node name.
+const maxCachedFilterPairs = 64 * 1024
+
 // EligibilityEvaluator runs the configured filters for pending allocations. Its framework,
 // plugin instances and incrementally updated snapshot never participate in the
 // binding scheduler's cycles. Informer objects are read-only in both frameworks.
 type EligibilityEvaluator struct {
-	mu        sync.Mutex
-	bridge    *SlurmBridge
-	framework framework.Framework
-	cache     schedcache.Cache
-	snapshot  *schedcache.Snapshot
-	synced    []cache.InformerSynced
-	podIndex  cache.Indexer
+	mu          sync.Mutex
+	bridge      *SlurmBridge
+	framework   framework.Framework
+	cache       schedcache.Cache
+	snapshot    *schedcache.Snapshot
+	synced      []cache.InformerSynced
+	podIndex    cache.Indexer
+	filterCache *lru.Cache
+	filters     []schedulerconfig.Plugin
 }
 
 // DelegatePendingAllocations gives the eligibility controller ownership of pending allocations for this profile.
@@ -62,6 +71,8 @@ func (sb *SlurmBridge) DelegatePendingAllocations(ctx context.Context, profile s
 	}
 	profile.Plugins.PreFilter.Enabled = slices.DeleteFunc(slices.Clone(configured.PreFilter.Enabled), func(p schedulerconfig.Plugin) bool { return p.Name == Name })
 	profile.Plugins.Filter.Enabled = slices.DeleteFunc(slices.Clone(configured.Filter.Enabled), func(p schedulerconfig.Plugin) bool { return p.Name == Name })
+	e.filters = profile.Plugins.Filter.Enabled
+	e.filterCache = lru.New(maxCachedFilterPairs)
 	var err error
 	e.framework, err = frameworkruntime.NewFramework(ctx, registry, &profile,
 		frameworkruntime.WithClientSet(binding.ClientSet()), frameworkruntime.WithKubeConfig(binding.KubeConfig()),
@@ -251,6 +262,15 @@ func (e *EligibilityEvaluator) Evaluate(ctx context.Context, ir *slurmjobir.Slur
 		if err != nil {
 			return false, err
 		}
+		cacheable := e.canCacheFilters(state, pod)
+		var extended []corev1.ResourceName
+		if cacheable && utilfeature.DefaultFeatureGate.Enabled(features.DRAExtendedResource) {
+			for name := range resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{}) {
+				if schedulerutil.IsDRAExtendedResourceName(name) {
+					extended = append(extended, name)
+				}
+			}
+		}
 		statuses := framework.NewDefaultNodeToStatus()
 		for _, node := range nodes {
 			if err := ctx.Err(); err != nil {
@@ -260,12 +280,7 @@ func (e *EligibilityEvaluator) Evaluate(ctx context.Context, ir *slurmjobir.Slur
 				statuses.Set(node.Node().Name, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, "excluded by PreFilter"))
 				continue
 			}
-			var status *fwk.Status
-			if nominated.Has(node.Node().Name) {
-				status = e.framework.RunFilterPluginsWithNominatedPods(ctx, state, pod, node)
-			} else {
-				status = e.framework.RunFilterPlugins(ctx, state, pod, node)
-			}
+			status := e.filterNode(ctx, state, pod, node, nominated, cacheable, extended)
 			if status.IsError() {
 				return false, status.AsError()
 			}
@@ -279,6 +294,31 @@ func (e *EligibilityEvaluator) Evaluate(ctx context.Context, ir *slurmjobir.Slur
 	return true, nil
 }
 
+func (e *EligibilityEvaluator) filterNode(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, node fwk.NodeInfo, nominated sets.Set[string], cacheable bool, extended []corev1.ResourceName) *fwk.Status {
+	name := node.Node().Name
+	if nominated.Has(name) {
+		return e.framework.RunFilterPluginsWithNominatedPods(ctx, state, pod, node)
+	}
+	// A missing device-plugin resource can be supplied by a dynamic DeviceClass mapping.
+	if !cacheable || slices.ContainsFunc(extended, func(r corev1.ResourceName) bool {
+		return node.GetAllocatable().GetScalarResources()[r] == 0
+	}) {
+		return e.framework.RunFilterPlugins(ctx, state, pod, node)
+	}
+	key := nodeFilterKey{podUID: pod.UID, nodeName: name}
+	if value, found := e.filterCache.Get(key); found {
+		prev := value.(nodeFilterResult)
+		if prev.podVersion == pod.ResourceVersion && prev.generation == node.GetGeneration() {
+			return prev.status
+		}
+	}
+	status := e.framework.RunFilterPlugins(ctx, state, pod, node)
+	if !status.IsError() {
+		e.filterCache.Add(key, nodeFilterResult{podVersion: pod.ResourceVersion, generation: node.GetGeneration(), status: status})
+	}
+	return status
+}
+
 const eligibilityNominatedNodeIndex = "slurm-eligibility-nominated-node"
 
 func nominatedNodeKeys(obj any) ([]string, error) {
@@ -287,4 +327,34 @@ func nominatedNodeKeys(obj any) ([]string, error) {
 		return []string{pod.Status.NominatedNodeName}, nil
 	}
 	return nil, nil
+}
+
+type nodeFilterKey struct {
+	podUID   types.UID
+	nodeName string
+}
+
+type nodeFilterResult struct {
+	podVersion string
+	generation int64
+	status     *fwk.Status
+}
+
+// Reuse only filters whose inputs are captured by the Pod version and NodeInfo
+// generation. PreFilter, Slurm partition membership and allocation checks run
+// on every pass. Plugins with storage or cluster-wide dependencies run fresh.
+func (e *EligibilityEvaluator) canCacheFilters(state fwk.CycleState, pod *corev1.Pod) bool {
+	if e.filterCache == nil || pod.UID == "" || pod.ResourceVersion == "" {
+		return false
+	}
+	for _, plugin := range e.filters {
+		switch plugin.Name {
+		case names.NodeUnschedulable, names.NodeName, names.NodeAffinity, names.TaintToleration, names.NodePorts, names.NodeResourcesFit:
+		default:
+			if !state.GetSkipFilterPlugins().Has(plugin.Name) {
+				return false
+			}
+		}
+	}
+	return true
 }
