@@ -92,7 +92,7 @@ func TestRegistrationEvents(t *testing.T) {
 	}
 }
 
-func TestPendingConstraintEvent(t *testing.T) {
+func TestPendingReasonEvent(t *testing.T) {
 	recorder := &registrationRecorder{}
 	r := &Reconciler{eventRecorder: recorder, eventHistory: cache.NewExpiring()}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "worker", UID: "pod-uid"}}
@@ -102,22 +102,63 @@ func TestPendingConstraintEvent(t *testing.T) {
 		JobState:  ptr.To([]api.V0044JobInfoJobState{api.V0044JobInfoJobStatePENDING}),
 		NodeCount: &api.V0044Uint32NoValStruct{Set: ptr.To(true), Number: ptr.To(int32(3))}, SegmentSize: ptr.To(int32(2)),
 	}
-	for _, reason := range []string{"Resources", "BadConstraints", "BadConstraints"} {
-		raw.StateReason = &reason
+	type want struct{ eventType, reason, message string }
+	steps := []struct {
+		reason, description string
+		want                *want
+	}{
+		{reason: "JobHeldAdmin"},
+		{reason: "None"},
+		{reason: "Resources", want: &want{corev1.EventTypeNormal, "SlurmPending", "Slurm job 42 is pending: Resources"}},
+		{reason: "Resources"},
+		{reason: "AssocGrpGRES", description: "gres/gpu limit reached",
+			want: &want{corev1.EventTypeNormal, "SlurmPending", "Slurm job 42 is pending: AssocGrpGRES: gres/gpu limit reached"}},
+		{reason: "AssocGrpGRES", description: "gres/gpu limit reached"},
+		{reason: "BadConstraints", want: &want{corev1.EventTypeWarning, "SlurmBadConstraints", "Slurm job 42 is pending: BadConstraints, nodes=3, segment=2"}},
+		{reason: "BadConstraints"},
+		{reason: "Partition_Down", want: &want{corev1.EventTypeNormal, "SlurmPending", "Slurm job 42 is pending: Partition_Down"}},
+		{reason: "JobHeldUser"},
+	}
+	for _, step := range steps {
+		raw.StateReason, raw.StateDescription = &step.reason, &step.description
 		job, err := slurmjob.RegisteredJobFromInfo(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
+		before := len(recorder.events)
 		if _, err := r.publishRegistered(t.Context(), podRequest(pod), nil, []slurmjob.RegisteredJob{job}); err != nil {
 			t.Fatal(err)
 		}
+		if step.want == nil {
+			if len(recorder.events) != before {
+				t.Fatalf("%s: unexpected event %+v", step.reason, recorder.events[before:])
+			}
+			continue
+		}
+		if len(recorder.events) != before+1 {
+			t.Fatalf("%s: expected one event, got %v", step.reason, recorder.events[before:])
+		}
+		e := recorder.events[before]
+		if e.InvolvedObject.UID != pod.UID || e.Type != step.want.eventType || e.Reason != step.want.reason || e.Message != step.want.message {
+			t.Fatalf("%s: unexpected event: %+v", step.reason, e)
+		}
 	}
-	if len(recorder.events) != 1 {
-		t.Fatalf("expected one constraint warning, got %v", recorder.events)
+}
+
+func TestPendingReasonIgnoresRunningJobs(t *testing.T) {
+	recorder := &registrationRecorder{}
+	r := &Reconciler{eventRecorder: recorder, eventHistory: cache.NewExpiring()}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "worker", UID: "pod-uid"}}
+	info := externaljobinfo.ExternalJobInfo{Pods: []string{externaljobinfo.PodKey(pod)}}
+	job, err := slurmjob.RegisteredJobFromInfo(&api.V0044JobInfo{
+		JobId: ptr.To(int32(42)), AdminComment: ptr.To(info.ToString()), StateReason: ptr.To("AssocGrpGRES"),
+		JobState: ptr.To([]api.V0044JobInfoJobState{api.V0044JobInfoJobStateRUNNING}),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	e := recorder.events[0]
-	if e.InvolvedObject.UID != pod.UID || e.Type != corev1.EventTypeWarning || e.Reason != "SlurmBadConstraints" ||
-		e.Message != "Slurm job 42 is pending: BadConstraints, nodes=3, segment=2" {
-		t.Fatalf("unexpected event: %+v", e)
+	r.reportPendingReason(podRequest(pod), job)
+	if len(recorder.events) != 0 {
+		t.Fatalf("running job reported a pending reason: %v", recorder.events)
 	}
 }

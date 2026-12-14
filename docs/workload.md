@@ -655,7 +655,9 @@ an allocated gang; recreate the whole group for a fresh allocation.
 When a Pod remains `SchedulingGated`, inspect its `SlurmRegistrationPending`
 event for the group to check. Registration events such as `WaitingForMembers`
 and `SlurmRegistrationFailed` are recorded on that group, including the parent
-CompositePodGroup for composite workloads. Also inspect the controllers' logs.
+CompositePodGroup for composite workloads. After Slurm accepts the job, its
+[pending reason](controllers.md#pending-reasons) is recorded on the same object
+as a `SlurmPending` event. Also inspect the controllers' logs.
 
 When scaling stalls, inspect Pod scheduling events, JobSet or LWS status, bridge
 scheduler and controller logs, and the Slurm job in `squeue` or

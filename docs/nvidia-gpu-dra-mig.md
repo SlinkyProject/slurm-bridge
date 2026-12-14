@@ -482,8 +482,10 @@ devices to each job.
   not supported.
 - A GPU in MIG mode does not satisfy full-GPU requests, and a request for more
   devices than a node has cannot be satisfied. Slurm keeps such jobs pending
-  with reason `BadConstraints`, and their Pods remain `Pending`. Check the Slurm
-  job's reason when a GPU Pod does not start.
+  with reason `BadConstraints`, and their Pods remain `Pending`. Check the
+  `SlurmBadConstraints` event on the Pod or its group, described in
+  [Pending Reasons](controllers.md#pending-reasons), when a GPU Pod does not
+  start.
 - Use `deviceclass.resource.kubernetes.io/<class>` or the alias configured in
   `DeviceClass.spec.extendedResourceName`.
 
