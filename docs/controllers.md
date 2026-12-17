@@ -11,6 +11,7 @@
     - [Node Registration and Partition Assignment](#node-registration-and-partition-assignment)
   - [Registration Controller](#registration-controller)
     - [Submission Failures](#submission-failures)
+    - [Pending Reasons](#pending-reasons)
 
 <!-- mdformat-toc end -->
 
@@ -166,3 +167,20 @@ object, such as a PodGroup, and retries later:
   such as a submit limit or a down partition. The Pods wait until it clears.
 - `SlurmRegistrationFailed` (Warning): any other error, including an unreachable
   Slurm.
+
+### Pending Reasons
+
+Once Slurm accepts a job, the controller copies the job's pending reason onto
+the same object as a `SlurmPending` (Normal) Event, with Slurm's description
+when it has one. For example, a job held by a GRES limit on its association
+records:
+
+```text
+Normal  SlurmPending  Slurm job 42 is pending: AssocGrpGRES
+```
+
+`BadConstraints` is recorded as a separate `SlurmBadConstraints` (Warning) Event
+with the requested node count and segment size, since the job cannot start until
+its request changes. Bridge holds every job until it updates eligibility, so the
+hold reasons `JobHeldUser` and `JobHeldAdmin` are not reported. An unchanged
+reason is not recorded again for 5 minutes.

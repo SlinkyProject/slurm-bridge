@@ -55,11 +55,32 @@ func (r *Reconciler) recordEvent(key Request, jobID int32, eventType, reason, me
 	r.eventRecorder.Eventf(ref, eventType, reason, "%s", message)
 }
 
-func (r *Reconciler) reportBadConstraints(key Request, job slurmjob.RegisteredJob) {
+// reportPendingReason surfaces why Slurm keeps a job pending, such as
+// AssocGrpGRES, on the allocation's object.
+func (r *Reconciler) reportPendingReason(key Request, job slurmjob.RegisteredJob) {
 	record := job.Record
-	if !job.Pending || record == nil || ptr.Deref(record.StateReason, "") != "BadConstraints" {
+	if !job.Pending || record == nil {
 		return
 	}
+	reason := ptr.Deref(record.StateReason, "")
+	switch reason {
+	// Bridge registers every allocation held until eligibility is updated, so a
+	// hold reason says nothing about why Slurm is not starting the job.
+	case "", "None", "JobHeldUser", "JobHeldAdmin":
+		return
+	case "BadConstraints":
+		r.reportBadConstraints(key, job)
+		return
+	}
+	message := fmt.Sprintf("Slurm job %d is pending: %s", job.JobId, reason)
+	if description := ptr.Deref(record.StateDescription, ""); description != "" {
+		message += ": " + description
+	}
+	r.recordEvent(key, job.JobId, corev1.EventTypeNormal, "SlurmPending", message)
+}
+
+func (r *Reconciler) reportBadConstraints(key Request, job slurmjob.RegisteredJob) {
+	record := job.Record
 	message := fmt.Sprintf("Slurm job %d is pending: BadConstraints", job.JobId)
 	if description := ptr.Deref(record.StateDescription, ""); description != "" {
 		message += ": " + description
