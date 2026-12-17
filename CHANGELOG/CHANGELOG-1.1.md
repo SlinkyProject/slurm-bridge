@@ -1,3 +1,17 @@
+## v1.1.7
+
+### Fixed
+
+- GO-2026-6974 GO-2026-6974 GO-2026-6975.
+- Use NVIDIA as the default Kind GPU driver to keep worker registration stable.
+- GO-2026-7037 GO-2026-7038 GO-2026-7039 GO-2026-7049 GO-2026-7051 GO-2026-7051
+  GO-2026-7052 GO-2026-7052.
+- GO-2026-7138.
+
+### Changed
+
+- Build bridge images with Go 1.27.
+
 ## v1.1.6
 
 ### Fixed
