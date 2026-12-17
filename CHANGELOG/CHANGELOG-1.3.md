@@ -1,3 +1,46 @@
+## v1.3.1
+
+### Added
+
+- Document NVIDIA ComputeDomain and IMEX configuration with DRA.
+- Backend.orderBy to order an indexed GRES profile's devices by an attribute.
+- Request Slurm topology segments on workload Pod templates.
+- Report Slurm BadConstraints and requested placement in a Kubernetes Event.
+- Configure node reconciliation workers through Helm.
+- Set additional scheduler container environment variables through Helm.
+- Configure kube-scheduler parallelism through Helm.
+- Opt in to API priority for scheduler leases, Pod bindings, and Events.
+- Trace scheduling phases for annotated Pods.
+- Document tenant quota enforcement with Slurm limits.
+
+### Fixed
+
+- Retry job registration after three minutes when Slurm rejects a feature.
+- GO-2026-6974 GO-2026-6974 GO-2026-6975.
+- Remove orphaned external Slurm nodes with long Kubernetes names.
+- Apply the configured scheduler lease timings during leader election.
+- Preserve the preferred Slurm allocation when duplicate cleanup spans a
+  refresh.
+- Reconcile external Slurm node features and topology before undraining.
+- Group gang-size warnings on the PodGroup during placement scheduling.
+- Avoid misleading gang-size counts in PodGroup warnings.
+- Group gang-size warnings that include a post-filter reason.
+- Release Slurm nodes held by unbound gangs that lose quorum.
+- Stopped allocations from waiting on nodes held by pods stuck in Terminating.
+- GO-2026-7037 GO-2026-7038 GO-2026-7039 GO-2026-7049 GO-2026-7051 GO-2026-7051
+  GO-2026-7052 GO-2026-7052.
+
+### Changed
+
+- Find duplicate allocations without scanning unrelated Slurm jobs.
+- Reduce Slurm queries during periodic orphan node cleanup.
+- Reduce Slurm reads when reconciling unchanged external nodes.
+- Record repeated gang-size scheduling failures on the PodGroup.
+- Skip Slurm device-layout reads for Pods that need no allocation claim.
+- Refresh pending Slurm allocations with configurable eligibility workers.
+- Helm enables native and composite PodGroups when their APIs are available.
+- Reuse unchanged node filter results during allocation eligibility checks.
+
 ## v1.3.0
 
 ### Added

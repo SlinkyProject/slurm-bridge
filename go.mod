@@ -3,7 +3,7 @@ module github.com/SlinkyProject/slurm-bridge
 go 1.27.5
 
 require (
-	github.com/SlinkyProject/slurm-client v1.3.0
+	github.com/SlinkyProject/slurm-client v1.3.1
 	github.com/google/cel-go v0.30.0
 	github.com/google/uuid v1.6.0
 	github.com/kelindar/bitmap v1.5.4
